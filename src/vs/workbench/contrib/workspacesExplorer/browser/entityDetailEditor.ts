@@ -179,7 +179,7 @@ import type { AgentEffort } from '../../aiAgent/common/agentLoop.js';
 import { PROMPT_FALLBACK_MODEL, promptCardSettings, promptThinkingTarget, promptValueObject } from '../../customModules/common/promptCardSettings.js';
 import { ITtsCardSettings, MISSING_TTS_ACCOUNT, noTtsModelMessage, ttsCardSettings, ttsMissingAccountLabel, ttsModelLabel, ttsOwnSettings, ttsTargetOf, ttsValueObject } from '../../customModules/common/ttsCardSettings.js';
 import { pythonCodeOfValue } from '../../customModules/common/pythonCardValue.js';
-import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent } from '../../customModules/common/freestyleCardSettings.js';
+import { applyFieldPatch, cardValueObject, freestyleCardSettings, freestyleSettingKeys, freestyleValueForRun, mergeStructureEdit, splitFreestyleCardValue, valueFirstContentKeys, voiceNoteContent, winningValueCopies } from '../../customModules/common/freestyleCardSettings.js';
 import { FULL_COPY_HINT, shortenForDisplay } from '../../customModules/common/fullCopyText.js';
 import { IPromptChatSettings, IPromptTurn, IPromptCheckResult, promptCheckFromSaved, promptCheckOf, promptFixMessage, promptFollowUpsOf, promptHistoryMessages, promptRunTimeText, promptTurnsFromSaved, runPromptCheck } from '../../customModules/common/promptChat.js';
 import { createPromptChatElements, IPromptChatElements, promptRoundPlace, renderPromptChat } from '../../customModules/browser/promptChatView.js';
@@ -3138,6 +3138,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 					Reflect.set(draftSettingsField, k.structure, storedCardValue[k.value]);
 				}
 			}
+			// CI-330: (a Schedule's copy is what really runs)
+			applyFieldPatch(draftSettingsField, winningValueCopies(field.type, storedCardValue)?.structurePatch ?? {});
 		}
 		// CI-238: content this ticket keeps in its value (a Voice Note's recordings, a Browser card's URL) is shown as the
 		// card has it here; a change of it in the dialog is saved into the value (the structure keeps its default)

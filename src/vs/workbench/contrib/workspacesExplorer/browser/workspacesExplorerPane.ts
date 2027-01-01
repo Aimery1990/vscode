@@ -7,10 +7,12 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { readRepository } from '../common/gitFolder.js';
-import { checkGitRemote, GitReportError, IGitReport, publicGitUrl } from '../common/gitRemote.js';
+import { checkGitRemote, GitReportError, IGitLog, IGitReport, publicGitUrl } from '../common/gitRemote.js';
 import { GitRemoteSection } from './gitRemoteSection.js';
-import { appendEmptyRepositorySection, GitSetUpForm } from './gitSetUpForm.js';
+import { appendCheckBox, appendEmptyRepositorySection, GitSetUpForm } from './gitSetUpForm.js';
 import { repositoryName } from '../common/gitIgnoreFile.js';
+import { hasInnerRepositories, RepositoryTree } from '../common/repositoryTree.js';
+import { INNER_REPOSITORIES_TITLE, RepositoryTreeView } from './repositoryTreeView.js';
 import { IGitDialogQuestion, openGitDialog } from './workspaceGitDialog.js';
 import { GitRunLogsAnswer, IGitChange, IGitRunLogsQuestion, IGitSetUpOptions, IWorkspaceGitService } from '../common/workspaceGit.js';
 import { IWorkspaceGitChoice, WorkspaceGitStep } from './workspaceGitStep.js';
@@ -4144,13 +4146,50 @@ export class MainWorkspaceViewPane extends ViewPane {
 		if (!whole) {
 			return [add, commit, push, ...setUp];
 		}
-		const pull = new Action('git_pull', 'Pull', ThemeIcon.asClassName(Codicon.repoPull), true, async () => open('Pull', Codicon.repoPull, 'Pulling from the server...', async token => {
+		const refresh = () => {
+			this.workspacesExplorerService.refreshCaches(workspace);
+			this.renderContent();
+		};
+		const pulled = (count: number) => count > 0 ? `Pulled ${commits(count)}.` : 'Nothing to pull: this workspace has everything the server has.';
+		/** CI-329: gets the repositories inside too, in the same dialog. */
+		const withInner = (text: string, main: (log: IGitLog, token: CancellationToken) => Promise<string>): IGitDialogQuestion => ({
+			text,
+			view: parent => {
+				const tree = new RepositoryTree(this.fileService, this.localGit(), { name: basename(repository), folder: repository, fetch: main, check: () => service.checkNothingRuns(workspace) });
+				const view = new RepositoryTreeView(parent, tree, content => this.clipboardService.writeText(content));
+				void view.run();
+				return toDisposable(() => {
+					view.dispose();
+					// (one that is being stopped can still change files until then)
+					void view.ended.then(() => { tree.dispose(); refresh(); });
+				});
+			}
+		});
+		const pullOnly = async (token: CancellationToken): Promise<IGitDialogQuestion | string> => {
 			const count = await service.pull(repository, workspace, token);
 			if (count > 0) {
-				this.workspacesExplorerService.refreshCaches(workspace);
-				this.renderContent();
+				refresh();
 			}
-			return count > 0 ? `Pulled ${commits(count)}.` : 'Nothing to pull: this workspace has everything the server has.';
+			return pulled(count);
+		};
+		const hasInner = () => hasInnerRepositories(this.localGit(), repository);
+		const pull = new Action('git_pull', 'Pull', ThemeIcon.asClassName(Codicon.repoPull), true, async () => open('Pull', Codicon.repoPull, 'Pulling from the server...', async token => {
+			if (!await hasInner()) {
+				const text = await pullOnly(token);
+				// (the first ones can come with this very pull)
+				return await hasInner() ? {
+					text: `${text} There are Git repositories inside this workspace now, and their files are not here yet.`,
+					button: 'Get Them',
+					run: async () => withInner('The repositories inside, level by level:', async () => 'It was pulled before.')
+				} : text;
+			}
+			let inner: HTMLInputElement | undefined;
+			return {
+				text: 'Pull takes the new commits of the server into this workspace.',
+				form: parent => inner = appendCheckBox(parent, INNER_REPOSITORIES_TITLE, 'Also those inside them, level by level. Each one goes to the commit that the repository above it records. One with changes of yours is left as it is.', false).input,
+				button: 'Pull',
+				run: async (_message, inside) => inner?.checked ? withInner('This workspace first, then the repositories inside, level by level:', async (log, t) => pulled(await service.pull(repository, workspace, t, log))) : pullOnly(inside)
+			};
 		}));
 		pull.tooltip = 'Take the new commits of the server';
 		return [add, commit, push, pull];

@@ -16,7 +16,9 @@ import { SHELL_CONFIG_KEYS } from './shellComponent.js';
  * result and state (last result, Confirm mark, attempts ...).
  *
  * - Reading (the card on the page, a run, the dialog): the structure's settings; a setting copy in the value (written
- *   there by an older version) is used only where the structure has none.
+ *   there by an older version) is used only where the structure has none. Except Schedule (CI-330): its value copy wins,
+ *   because that is the time the ticket really starts at (the scheduler always read it so); the next save of the card
+ *   moves it into the structure.
  * - Writing (the card on the page, the dialog): settings into the structure, the rest into the value.
  *
  * Template tickets are not affected: there the value keeps the ticket's own settings over the template's (shown on the
@@ -44,6 +46,30 @@ const FREESTYLE_SETTING_KEYS: Readonly<Record<string, readonly IFreestyleSetting
 /** The settings of a card type that live in a Freestyle structure (undefined: the type has none of this kind). */
 export function freestyleSettingKeys(type: string | undefined): readonly IFreestyleSettingKey[] | undefined {
 	return FREESTYLE_SETTING_KEYS[(type || '').toLowerCase()];
+}
+
+/** CI-330: a setting copy left in the value of these cards wins over the structure's: it is what really runs. */
+function valueCopyWins(type: string | undefined): boolean {
+	return (type || '').toLowerCase() === 'schedule';
+}
+
+/**
+ * CI-330: the setting copies a Freestyle card's value still has that win over the structure's (structure key names), and
+ * the value without them: to be put into the structure by whatever saves the card next, so a save of one setting never
+ * changes the others. Undefined: there are none.
+ */
+export function winningValueCopies(type: string | undefined, value: unknown): { structurePatch: Record<string, unknown>; value: Record<string, unknown> } | undefined {
+	const obj = valueCopyWins(type) ? cardValueObject(value) : undefined;
+	if (!obj) {
+		return undefined;
+	}
+	const structurePatch: Record<string, unknown> = {};
+	for (const k of freestyleSettingKeys(type) ?? []) {
+		if (isSet(obj[k.value])) {
+			structurePatch[k.structure] = obj[k.value];
+		}
+	}
+	return Object.keys(structurePatch).length ? { structurePatch, value: splitFreestyleCardValue(type, obj).value } : undefined;
 }
 
 function isSet(v: unknown): boolean {
@@ -76,7 +102,7 @@ export function cardValueObject(value: unknown): Record<string, unknown> | undef
  * text out); unchanged when the type has no such settings or the value is not JSON.
  */
 export function freestyleValueForRun<T>(type: string | undefined, structure: Readonly<object> | undefined, value: T): T {
-	const keys = freestyleSettingKeys(type);
+	const keys = valueCopyWins(type) ? undefined : freestyleSettingKeys(type);
 	const obj = keys ? cardValueObject(value) : undefined;
 	if (!keys || !obj) {
 		return value;
@@ -105,7 +131,7 @@ export function freestyleCardSettings(type: string | undefined, structure: Reado
 	const out: Record<string, unknown> = {};
 	for (const k of keys) {
 		const s = Reflect.get(structure ?? {}, k.structure);
-		if (isSet(s)) {
+		if (isSet(s) && !(valueCopyWins(type) && isSet(obj[k.value]))) {
 			out[k.value] = s;
 		} else if (obj[k.value] !== undefined) {
 			out[k.value] = obj[k.value];

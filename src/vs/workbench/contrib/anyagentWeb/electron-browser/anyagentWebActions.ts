@@ -47,7 +47,9 @@ import { AnyAgentWebDetails } from './anyagentWebDetails.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { IScheduleComponentConfig, parseScheduleStateFile, SCHEDULE_STATE_FILE_NAME } from '../../customModules/common/scheduleComponent.js';
 import { isWorkflowTicketType } from '../../workflowsManager/common/workflowTicketRun.js';
-import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
+import { applyFieldPatch, splitFreestyleCardValue, winningValueCopies } from '../../customModules/common/freestyleCardSettings.js';
+import { isFreestyleTicketType, readFreestyleSchema, writeFreestyleSchema } from '../../customModules/common/freestyleTicket.js';
+import { recordTicketFieldChanges, touchTicketLastUpdated, writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
@@ -827,7 +829,8 @@ export class AnyAgentWebActions {
 
 	/**
 	 * schedule.set (UI-168): new settings (all six, checked) for the Schedule card `cardId` of a ticket. Only that card's
-	 * value in ticket.md changes, through the shared ticket write path (recorded as `User (AnyAgent Web)`).
+	 * settings change (a template ticket: its value in ticket.md; a Freestyle ticket: its structure, CI-330), recorded as
+	 * `User (AnyAgent Web)`.
 	 */
 	async scheduleSet(workspaceId: string, ticketId: string, cardId: string, config: IScheduleComponentConfig): Promise<unknown> {
 		const t = await this.find(workspaceId, ticketId);
@@ -842,6 +845,18 @@ export class AnyAgentWebActions {
 			throw new Error(`Ticket ${t.ticketId} has no Schedule card '${cardId}'.${names.length ? ` Its Schedule cards: ${names.join(', ')}.` : ' It has no Schedule card.'} Refresh the page: the ticket may have changed.`);
 		}
 		const key = scheduleValueKey(field, s.values);
+		if (isFreestyleTicketType(t.node?.type)) {
+			// CI-330: a Freestyle card has one set of settings, in the ticket's structure
+			const now = scheduleCardsForWeb([field], s.values, s.state, Date.now(), maskSecretsInTextForWeb)[0];
+			const changed = JSON.stringify(now.config) !== JSON.stringify(config);
+			if (changed) {
+				await this.saveFreestyleSchedule(t, String(field.id || ''), key, s, now.config, config);
+				this.logService.info('[AnyAgentWeb] schedule.set: a Schedule card was changed from the website');
+				this.notificationService.info(`The schedule '${field.label || field.id}' of ticket ${t.ticketId} was changed from AnyAgent Web.`);
+			}
+			const card = scheduleCardsForWeb([{ ...field, ...config }], undefined, s.state, Date.now(), maskSecretsInTextForWeb)[0];
+			return { workspace_id: workspaceId, ticket_id: t.ticketId, saved: true, changed, card, ...this.clockForWeb() };
+		}
 		const value = scheduleValueForTicket(field, config);
 		const before = s.values[key];
 		const changed = (before ?? '{}').trim() !== value && !(before === undefined && value === '{}');
@@ -853,6 +868,25 @@ export class AnyAgentWebActions {
 		const values = { ...s.values, [key]: value };
 		const card = scheduleCardsForWeb([field], values, s.state, Date.now(), maskSecretsInTextForWeb)[0];
 		return { workspace_id: workspaceId, ticket_id: t.ticketId, saved: true, changed, card, ...this.clockForWeb() };
+	}
+
+	/** CI-330: the settings go into the structure, the card's value keeps no copy of them (it would win), the history says who did it. */
+	private async saveFreestyleSchedule(t: IFoundTicket, fieldId: string, valueKey: string, s: { readonly ticketMd: URI; readonly content: string; readonly values: Readonly<Record<string, string>> }, before: IScheduleComponentConfig, config: IScheduleComponentConfig): Promise<void> {
+		const schema = await readFreestyleSchema(this.fileService, t.folder);
+		const field = schema?.fields?.find(f => f.id === fieldId);
+		if (!schema || !field) {
+			throw new Error(`The cards of ticket ${t.ticketId} could not be read on the computer. Nothing was saved.`);
+		}
+		const actor = { kind: 'User' as const, name: ANYAGENT_WEB_RUN_BY_NAME };
+		applyFieldPatch(field, splitFreestyleCardValue('schedule', { ...config }).structure);
+		await writeFreestyleSchema(this.fileService, t.folder, schema);
+		const copies = winningValueCopies('schedule', s.values[valueKey]);
+		if (copies) {
+			await writeTicketFile(this.fileService, s.ticketMd, setTicketMdCustomValue(s.content, valueKey, JSON.stringify(copies.value)), actor);
+		}
+		const label = field.label || field.id;
+		await recordTicketFieldChanges(this.fileService, joinPath(t.folder, '.agents'), [{ field: label, label, source: 'ticket.md', oldValue: JSON.stringify(before), newValue: JSON.stringify(config) }], actor);
+		await touchTicketLastUpdated(this.fileService, s.ticketMd, actor);
 	}
 
 	/**

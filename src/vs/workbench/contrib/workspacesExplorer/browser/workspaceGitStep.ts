@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, append, clearNode } from '../../../../base/browser/dom.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { basename, dirname, isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -11,9 +11,11 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILocalGitService } from '../../../../platform/git/common/localGitService.js';
 import { cloneRepository, cloneTarget, filesInTheWay, isFreeFolder, readRepository, repositoryFolderName } from '../common/gitFolder.js';
 import { NEW_IGNORE_FILE } from '../common/gitIgnoreFile.js';
-import { checkGitRemote, GitReportError, IGitReport } from '../common/gitRemote.js';
+import { checkGitRemote, GitReportError, IGitLog, IGitReport } from '../common/gitRemote.js';
+import { RepositoryTree } from '../common/repositoryTree.js';
 import { GitRemoteSection, showGitReport } from './gitRemoteSection.js';
 import { appendCheckBox } from './gitSetUpForm.js';
+import { INNER_REPOSITORIES_TITLE, RepositoryTreeView } from './repositoryTreeView.js';
 
 type Mode = 'clone' | 'folder' | 'none';
 
@@ -66,6 +68,11 @@ export class WorkspaceGitStep {
 	private readonly ignoreFile: HTMLElement;
 	private readonly ignoreFileDetail: HTMLElement;
 	private readonly ignoreFileInput: HTMLInputElement;
+	private readonly innerInput: HTMLInputElement;
+	private readonly treePart: HTMLElement;
+	/** CI-329: shown instead of the choices, until Next is pressed. */
+	private treeView: RepositoryTreeView | undefined;
+	private treeOwner: RepositoryTree | undefined;
 	private choice: IWorkspaceGitChoice | undefined;
 	private folderRequest = 0;
 	private folderRead: Promise<void> = Promise.resolve();
@@ -104,6 +111,8 @@ export class WorkspaceGitStep {
 			copy: options.copy
 		});
 		this.placeInput = placeInput;
+		this.innerInput = appendCheckBox(this.parts.clone, INNER_REPOSITORIES_TITLE, 'Some repositories contain others (submodules). They are downloaded level by level, also those inside them, and you see each one. When there are none, nothing more happens.', false).input;
+		this.treePart = append(this.element, $('.workspace-git-tree'));
 
 		this.folderInput = this.pathRow(this.parts.folder, 'Folder with the Git repository:', 'Select or enter the folder that has the .git folder...', () => this.readFolder());
 		this.folderResult = append(this.parts.folder, $('.git-remote-result', { role: 'status' }));
@@ -120,6 +129,7 @@ export class WorkspaceGitStep {
 	stop(): void {
 		this.working?.dispose(true);
 		this.remote.stop();
+		this.closeTree();
 	}
 
 	/**
@@ -127,6 +137,11 @@ export class WorkspaceGitStep {
 	 * is something new to read first.
 	 */
 	async next(): Promise<IWorkspaceGitChoice | undefined> {
+		if (this.treeView) {
+			await this.treeView.ended; // (Try Again was pressed before)
+			this.closeTree();
+			return this.useCloned();
+		}
 		if (this.mode === 'none') {
 			return {};
 		}
@@ -143,23 +158,80 @@ export class WorkspaceGitStep {
 			this.remote.showReport({ kind: 'failed', text: url ? target.problem ?? '' : 'Fill in the address of the repository.' });
 			return undefined;
 		}
+		const folder = target.folder;
 		const working = this.working = new CancellationTokenSource();
+		const download = async (token: CancellationToken, log?: IGitLog) => {
+			await cloneRepository(this.options.fileService, this.options.git, folder, url, branch || undefined, token, { log });
+			this.cloned = folder;
+		};
+		if (this.innerInput.checked) {
+			return this.cloneWithInner(folder, url, download);
+		}
 		this.element.classList.add('busy');
 		try {
-			await cloneRepository(this.options.fileService, this.options.git, target.folder, url, branch || undefined, working.token);
+			await download(working.token);
 		} catch (err) {
-			if (err instanceof GitReportError) {
-				this.remote.showReport(err.report);
-			} else if (!isCancellationError(err)) {
-				this.remote.showReport({ kind: 'failed', text: 'The repository could not be downloaded. The original message is below.', raw: String((err as Error | undefined)?.message ?? err) });
-			}
+			this.showCloneError(err);
 			return undefined;
 		} finally {
 			this.element.classList.remove('busy');
 		}
-		// From here on it is a folder that has a repository: Back does not download it again
-		this.cloned = target.folder;
-		this.folderInput.value = target.folder.fsPath;
+		return this.useCloned();
+	}
+
+	private showCloneError(err: unknown): void {
+		if (err instanceof GitReportError) {
+			this.remote.showReport(err.report);
+		} else if (!isCancellationError(err)) {
+			this.remote.showReport({ kind: 'failed', text: 'The repository could not be downloaded. The original message is below.', raw: String((err as Error | undefined)?.message ?? err) });
+		}
+	}
+
+	/** Shows every repository while it is downloaded. When the first one does not work, it is as without the others. */
+	private async cloneWithInner(folder: URI, url: string, download: (token: CancellationToken, log: IGitLog) => Promise<void>): Promise<IWorkspaceGitChoice | undefined> {
+		let problem: unknown;
+		this.treeOwner = new RepositoryTree(this.options.fileService, this.options.git, {
+			name: repositoryFolderName(url), folder, url,
+			fetch: async (log, token) => {
+				try {
+					await download(token, log);
+				} catch (err) {
+					problem = err;
+					throw err;
+				}
+				return `Downloaded to ${folder.fsPath}.`;
+			}
+		});
+		const view = this.treeView = new RepositoryTreeView(this.treePart, this.treeOwner, this.options.copy);
+		this.element.classList.add('with-tree');
+		await view.run();
+		if (this.treeView !== view) {
+			return undefined; // (the dialog was closed)
+		}
+		if (problem) {
+			this.closeTree();
+			this.showCloneError(problem);
+			return undefined;
+		}
+		if (this.treeOwner.root.children.length === 0) {
+			this.closeTree();
+			return this.useCloned();
+		}
+		this.options.onDidChangeNext('Next');
+		return undefined;
+	}
+
+	private closeTree(): void {
+		this.treeView?.dispose();
+		this.treeOwner?.dispose();
+		this.treeView = this.treeOwner = undefined;
+		this.treePart.replaceChildren();
+		this.element.classList.remove('with-tree');
+	}
+
+	/** From here on it is a folder that has a repository: Back does not download it again. */
+	private async useCloned(): Promise<IWorkspaceGitChoice | undefined> {
+		this.folderInput.value = this.cloned!.fsPath;
 		this.setMode('folder');
 		await this.readFolder();
 		return this.choice?.isWorkspace || this.choice?.addIgnoreFile ? undefined : this.choice;

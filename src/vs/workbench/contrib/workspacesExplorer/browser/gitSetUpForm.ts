@@ -9,10 +9,10 @@ import { IGitSetUpFacts, IGitSetUpOptions } from '../common/workspaceGit.js';
 import { GitRemoteSection, IGitRemoteSectionOptions } from './gitRemoteSection.js';
 
 /** A tick box with a title and a sentence below it. */
-export function appendCheckBox(parent: HTMLElement, title: string, detail: string): { readonly input: HTMLInputElement; readonly detail: HTMLElement } {
+export function appendCheckBox(parent: HTMLElement, title: string, detail: string, checked = true): { readonly input: HTMLInputElement; readonly detail: HTMLElement } {
 	const label = append(parent, $('label.workspace-git-ignore-label'));
 	const input = append(label, $<HTMLInputElement>('input', { type: 'checkbox' }));
-	input.checked = true;
+	input.checked = checked;
 	const text = append(label, $('span'));
 	append(text, $('span.workspace-git-choice-title', {}, title));
 	return { input, detail: append(text, $('span.workspace-git-choice-detail', {}, detail)) };

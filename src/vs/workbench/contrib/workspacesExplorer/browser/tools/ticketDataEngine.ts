@@ -42,7 +42,7 @@ import { expandHomePath, getAnyAgentGlobalFolders, getRetiredGlobalWorkspaceCode
 import { decodeTicketDescription, readTicketBlockValue, readTicketReadmeDescription, replaceTicketBlockValue, replaceTicketReadmeDescription } from '../../common/ticketDescription.js';
 import { normalizeItemLinesValue } from '../../common/textItems.js';
 import { checkRunnableCardValue, isRunnableCardValueType } from '../../../customModules/common/ticketCardValues.js';
-import { aiWrittenCardValue, applyFieldPatch, cardValueObject } from '../../../customModules/common/freestyleCardSettings.js';
+import { aiWrittenCardValue, applyFieldPatch, cardValueObject, freestyleCardSettings, winningValueCopies } from '../../../customModules/common/freestyleCardSettings.js';
 import { quizValueWrittenByTool } from '../../../customModules/common/quizComponent.js';
 import { aiAgentValueWithoutSettings, floorAiAgentCardValue, freestyleSettingsAfterValueWrite, IAiLimitAdjustment, parseAiAgentTicketValue, pickAiAgentConfig, setAiAgentSettingsOnField, settleAiAgentMemoryInValue } from '../../../aiAgent/common/aiAgentConfig.js';
 import { guardCanvasWrite } from '../../../workflowsManager/browser/workflowCanvasLockGuard.js';
@@ -269,6 +269,8 @@ export interface ITicketWriteMode {
 	readonly programCards?: readonly ICustomField[];
 	/** UI-177: who made the change, for the work log's "Update By" and a new ticket's "Created By" (CI-314) (default `AI Agent`); `User` for a user's own action. */
 	readonly updateBy?: 'User' | 'AI Agent';
+	/** CI-330: setting copies the value of a Freestyle Schedule card still has were put into its structure already. */
+	readonly settingsAreInStructure?: boolean;
 }
 
 export interface IDeleteTicketToolOptions {
@@ -1582,6 +1584,13 @@ export class TicketDataEngine {
 
 		// CI-242: ticket.md is the only source of the values (a legacy .agents/entity_snapshot.json is no fallback)
 		const mergedSelfDefinedData: Record<string, unknown> = { ...parsedTicket.selfDefinedData };
+		if (isFreestyleTicketType(paths.ticketType)) {
+			// CI-330: a Schedule card reads as the page shows it and the scheduler starts it
+			for (const f of getTemplateFields(schemaDefinition).filter(f => f.type === 'schedule')) {
+				const key = [f.label, f.id].find(k => !!k && mergedSelfDefinedData[k] !== undefined) ?? (f.label || f.id);
+				mergedSelfDefinedData[key] = JSON.stringify({ ...cardValueObject(mergedSelfDefinedData[key]), ...freestyleCardSettings(f.type, f, mergedSelfDefinedData[key]) });
+			}
+		}
 
 		const fullData = {
 			workspace_id: paths.workspaceId,
@@ -2183,7 +2192,7 @@ export class TicketDataEngine {
 
 		// ANYAG-0368: every /Custom/ path is checked before anything is written: its card must exist, input card values
 		// must be valid for the card, and a list / entry path must find what it changes
-		const checkedCustom = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized);
+		const checkedCustom = await this._checkCustomUpdates(paths, wsUri, ticketContent, updates, textNormalized, mode.settingsAreInStructure);
 		if (checkedCustom.freestyleSchema) {
 			await writeFreestyleSchema(this.fileService, paths.folderUri, checkedCustom.freestyleSchema);
 		}
@@ -2434,7 +2443,7 @@ export class TicketDataEngine {
 	 * change is an error too. Throws; nothing has been written then. CI-121: with `textNormalized`, a whole text /
 	 * textarea card value gets one list item per line (its path is pushed to it).
 	 */
-	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>, textNormalized?: string[]): Promise<ICheckedCustomUpdates> {
+	private async _checkCustomUpdates(paths: ITicketResolvedPaths, wsUri: URI | undefined, ticketContent: string, updates: Record<string, unknown>, textNormalized?: string[], settingsAreInStructure = false): Promise<ICheckedCustomUpdates> {
 		const out: ICheckedCustomUpdates = { newKeys: [], resolved: new Map(), missingAttachments: [], linkAdd: [], linkRemove: [], limitsAdjusted: [] };
 		const customPaths = Object.keys(updates).filter(p => /^\/?Custom\//i.test(p.trim()));
 		if (customPaths.length === 0) {
@@ -2509,11 +2518,13 @@ export class TicketDataEngine {
 					if (writtenObj) {
 						// (CI-307: a Quiz keeps its attempts, and its limits when the tool left them out)
 						const adjusted = aiWrittenCardValue(fieldDef.type, fieldDef.type === 'quiz' ? quizValueWrittenByTool(stored[storageKey], writtenObj, freestyle) : writtenObj, freestyle);
-						if (adjusted.structurePatch && schema) {
+						// CI-330: what the value still had of a Schedule goes into the structure with it (the other settings stay as they run)
+						const copies = freestyle && !settingsAreInStructure ? winningValueCopies(fieldDef.type, stored[storageKey]) : undefined;
+						if ((adjusted.structurePatch || copies) && schema) {
 							out.freestyleSchema ??= JSON.parse(JSON.stringify(schema)) as ICustomModule;
 							const target = out.freestyleSchema.fields?.find(f => f.id === fieldDef.id);
 							if (target) {
-								applyFieldPatch(target, adjusted.structurePatch);
+								applyFieldPatch(target, { ...copies?.structurePatch, ...adjusted.structurePatch });
 							}
 						}
 						if (JSON.stringify(adjusted.value) !== JSON.stringify(writtenObj)) {
@@ -3040,6 +3051,11 @@ export class TicketDataEngine {
 			return readTicketFileResolved(this.fileService, uri);
 		}
 		return '';
+	}
+
+	/** CI-330: the card values as ticket.md keeps them. */
+	public async readStoredCardValues(ticketMdUri: URI): Promise<Record<string, unknown>> {
+		return { ...this._parseTicketMd(await readTicketFileResolved(this.fileService, ticketMdUri)).selfDefinedData };
 	}
 
 	private _parseTicketMd(content: string): IParsedTicketMd {

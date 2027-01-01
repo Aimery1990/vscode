@@ -23,7 +23,8 @@ import { IGitSetUpOptions } from '../../common/workspaceGit.js';
 import { WorkspaceGitService } from '../../common/workspaceGitService.js';
 
 /** With the real git, on repositories in a temporary folder. */
-suite('CI-324, CI-325 Add, Commit, Push and Pull', () => {
+suite('CI-324, CI-325 Add, Commit, Push and Pull', function () {
+	this.timeout(30_000); // (many small git commands)
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let root: string, bare: string, ws: string, other: string, service: WorkspaceGitService, live: Partial<ILiveTicketRun>[];
 

@@ -147,31 +147,53 @@ export function explainGitFailure(result: IGitExecResult, failure: string, reaso
 	return [...reasons, ...(server ? SERVER_REASONS : [])].find(([pattern]) => pattern.test(result.stderr))?.[1] ?? `${failure} The original message is below.`;
 }
 
+/** Is told what git is asked to do and what it answers, for a log that is shown while git works. */
+export interface IGitLog {
+	/** Returns what takes everything the command has printed so far. */
+	command(args: readonly string[]): (output: string, ended: boolean) => void;
+}
+
+/** How often the log of a running command is brought up to date. */
+const LOG_INTERVAL_MS = 500;
+
 /** Runs `git <args>` in `cwd` (default: the root folder, so that no other repository's settings count); a cancel stops it and throws. */
-export async function runGit(git: ILocalGitService, args: readonly string[], timeoutMs: number, token: CancellationToken = CancellationToken.None, cwd = '/', maxOutputBytes?: number, env = GIT_REMOTE_ENV): Promise<IGitExecResult> {
+export async function runGit(git: ILocalGitService, args: readonly string[], timeoutMs: number, token: CancellationToken = CancellationToken.None, cwd = '/', maxOutputBytes?: number, env = GIT_REMOTE_ENV, log?: IGitLog): Promise<IGitExecResult> {
 	if (token.isCancellationRequested) {
 		throw new CancellationError();
 	}
 	const id = generateUuid();
 	const cancel = token.onCancellationRequested(() => { void git.cancel(id); });
+	const print = log?.command(args);
+	const text = (out: { readonly stdout: string; readonly stderr: string }) => [out.stdout, out.stderr].filter(Boolean).join('\n');
+	let ended = false;
+	const poll = print && setInterval(async () => {
+		const sofar = await git.commandOutput(id).catch(() => undefined);
+		if (sofar && !ended) {
+			print(text(sofar), false);
+		}
+	}, LOG_INTERVAL_MS);
 	try {
 		const result = await git.exec(id, args, { cwd, timeoutMs, env: { ...GIT_ENGLISH_ENV, ...env }, maxOutputBytes });
+		ended = true;
+		print?.([text(result), result.error ?? ''].filter(Boolean).join('\n'), true);
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		return result;
 	} finally {
+		ended = true;
+		clearInterval(poll);
 		cancel.dispose();
 	}
 }
 
 /** Asks the server whether `url` can be pulled, and whether it has `branch`. Changes nothing. */
-export async function checkGitRemote(git: ILocalGitService, url: string, branch?: string, token?: CancellationToken): Promise<IGitRemoteCheck> {
+export async function checkGitRemote(git: ILocalGitService, url: string, branch?: string, token?: CancellationToken, log?: IGitLog, env = GIT_REMOTE_ENV): Promise<IGitRemoteCheck> {
 	const problem = gitInputProblem(url, branch);
 	if (problem) {
 		return { kind: 'failed', text: problem };
 	}
-	const result = await runGit(git, ['ls-remote', '--symref', '--', url, 'HEAD', 'refs/heads/*'], GIT_CHECK_TIMEOUT_MS, token, undefined, MAX_ANSWER_BYTES);
+	const result = await runGit(git, ['ls-remote', '--symref', '--', url, 'HEAD', 'refs/heads/*'], GIT_CHECK_TIMEOUT_MS, token, undefined, MAX_ANSWER_BYTES, env, log);
 	if (result.exitCode !== 0 || result.timedOut) {
 		return { kind: 'failed', text: explainGitFailure(result, 'This repository cannot be pulled.'), raw: gitOwnText(result, url) };
 	}
