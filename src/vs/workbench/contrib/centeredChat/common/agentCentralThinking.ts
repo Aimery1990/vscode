@@ -104,6 +104,24 @@ export function quickSystemPrompt(identity: string, languageRule: string): strin
 	].filter(l => !!l.trim()).join('\n');
 }
 
+/**
+ * CI-341: the whole system prompt while the user talks and a web page is open: he sees the page and says the next click
+ * himself, so nothing is analysed, explained or planned. `web` has the rules for web pages.
+ */
+export function talkOnPagePrompt(identity: string, languageRule: string, web: string): string {
+	return [
+		'You are AnyAgent\'s assistant in Agent Central, the chat of the AnyAgent desktop app. The user talks to you and watches the web page you work on.',
+		identity,
+		'Do at once what he says, with as few steps as possible: when the element is in the newest page text, make the step right away. Do not write anything before or between the steps, no plan and no reasons.',
+		'Do only what he said, not what could come next. When it is done, say so in one short sentence. When it did not work, say in one sentence what is in the way.',
+		'What he says comes from speech recognition: a word that sounds like something on the page means that. Ask one short question only when two elements fit equally well.',
+		'For anything that is not about a web page, ask anyagent_tool_help for the tools.',
+		'Never write out API keys, passwords or tokens.',
+		web,
+		languageRule
+	].filter(l => !!l.trim()).join('\n');
+}
+
 /** "Quick" etc. for the answer's summary line (undefined: no level, an answer from before UI-196). */
 export function thinkingSummaryLabel(level: AgentCentralThinking | undefined): string | undefined {
 	return level ? THINKING_LABELS[level] : undefined;

@@ -28,6 +28,28 @@ const HELPERS = `
 	};
 `;
 
+/**
+ * CI-341: a frame of another site that did not load (an advertisement, a sign-in button) never answers; waiting for it made
+ * every step take 10 s and more. Each frame is asked once; while the question is open nobody waits for that frame again.
+ * `liveFrames(page)`: the frames that answer, and whether one that could hold something only now stopped answering.
+ */
+const FRAMES = `
+	const liveFrames = async page => {
+		const open = page.__anyagentAsked || (page.__anyagentAsked = new WeakMap()), live = [];
+		let isNew = false;
+		await Promise.all(page.frames().map(async f => {
+			if (!open.has(f)) {
+				open.set(f, true);
+				const asked = f.evaluate(() => 1).then(() => { }, () => { }).then(() => { open.delete(f); });
+				await Promise.race([asked, page.waitForTimeout(f === page.mainFrame() ? 5000 : 700).catch(() => { })]);
+				if (open.has(f) && f.url() && f.url() !== 'about:blank') { isNew = true; }
+			}
+			if (!open.has(f)) { live.push(f); }
+		}));
+		return { live: page.frames().filter(f => live.includes(f)), isNew };
+	};
+`;
+
 /** (page): what is in the fields for passwords, codes and card numbers, in every frame; undefined: a frame could not be read. */
 export const READ_SECRETS = `async (page) => {
 	const read = f => f.evaluate(() => {
@@ -37,8 +59,10 @@ export const READ_SECRETS = `async (page) => {
 		walk(document);
 		return out;
 	});
-	const all = [];
-	for (const f of page.frames()) {
+	${FRAMES}
+	const all = [], { live, isNew } = await liveFrames(page);
+	if (isNew) { return undefined; }
+	for (const f of live) {
 		try { all.push(...await read(f)); } catch {
 			if (f.isDetached()) { continue; }
 			await page.waitForTimeout(200);
@@ -91,9 +115,11 @@ export const READ_ELEMENT = `async (page, sel, key) => {
 		const link = t.closest('a[href]');
 		return { ...common, isField, atOnce: ticks && !button, names, submits, isButton: !link && (t.tagName === 'BUTTON' || ['button', 'submit', 'image'].includes(type) || t.getAttribute('role') === 'button'), goes: submits ? sentTo(t) : link ? address(link.getAttribute('href')) : undefined, posts: submits && posts(t) };
 	};
-	if (sel) { return page.locator(sel).evaluate(inPage, key, { timeout: 5000 }); }
+	// (a ref that is not there any more is said at once)
+	if (sel) { if (!await page.locator(sel).count()) { throw new Error('It is not on the page.'); } return page.locator(sel).evaluate(inPage, key, { timeout: 5000 }); }
+	${FRAMES}
 	let frame = page.mainFrame();
-	for (const f of page.frames()) {
+	for (const f of (await liveFrames(page)).live) {
 		if (await f.evaluate(() => document.hasFocus() && !!document.activeElement && !['BODY', 'IFRAME', 'FRAME'].includes(document.activeElement.tagName)).catch(() => false)) { frame = f; }
 	}
 	const h = await frame.evaluateHandle(() => document.activeElement || document.body);
@@ -201,7 +227,7 @@ const ARROW_ID = 'anyagent-ai-arrow';
 /** (page, selector): the AI's own small arrow goes to the element; it is only drawn, the page cannot be used through it. */
 export const SHOW_ARROW = `async (page, sel) => {
 	const l = page.locator(sel);
-	await l.scrollIntoViewIfNeeded({ timeout: 3000 });
+	await l.scrollIntoViewIfNeeded({ timeout: 500 });
 	const b = await l.boundingBox({ timeout: 1000 });
 	if (!b) { return; }
 	await page.evaluate(async ([x, y]) => {
@@ -229,7 +255,7 @@ export const SHOW_ARROW = `async (page, sel) => {
 			host.getBoundingClientRect();
 		}
 		host.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
-		await new Promise(r => setTimeout(r, 300));
+		await new Promise(r => setTimeout(r, 100));
 	}, [b.x + b.width / 2, b.y + b.height / 2]);
 }`;
 

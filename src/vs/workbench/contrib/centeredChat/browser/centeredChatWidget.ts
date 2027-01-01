@@ -179,7 +179,7 @@ import { notAllowedForWeb, registerNotAllowed } from '../../aiAgent/common/leftO
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
 import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, resolveChatModel, sameChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
-import { AGENT_CENTRAL_THINKING_LEVELS, AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
+import { AGENT_CENTRAL_THINKING_LEVELS, AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, talkOnPagePrompt, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
 import { thinkingApiOf, thinkingHint } from '../../aiAgent/common/agentEffort.js';
 import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { openPicture } from '../../aiAgent/browser/modelImage.js';
@@ -8463,7 +8463,6 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (options.progress) {
 			options.progress.level = think.level;
 		}
-		let systemPrompt = think.fullSystemPrompt ? await this.getDynamicSystemPrompt(web, options.chatSessionId) : '';
 		// CI-188: with files and commands on, an answer reads long results
 		const codingOn = think.tools && this.centralCodingTools().includes('anyagent_run_command');
 		// CI-212: no limit with a model on the user's own server (no per-token cost)
@@ -8477,6 +8476,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-322: a web page in AnyAgent; its tools are sent from the start when this chat has one or one is on the screen
 		const webPages = think.tools ? this.webPages() : undefined;
 		const webAtStart = !!webPages && (webPages.hasPage(`central:${options.chatSessionId}`) || (!web && webPages.isPageOnScreen()));
+		// CI-341: he talks and a web page is open: the shortest way (little thinking, a short prompt, no second look at the answer)
+		const talksOnPage = !!options.takeSpoken && webAtStart && !skills && !material;
+		const webToolsAtStart = webAtStart || (!!webPages && !!options.takeSpoken);
+		let systemPrompt = think.fullSystemPrompt && !talksOnPage ? await this.getDynamicSystemPrompt(web, options.chatSessionId) : '';
 		// CI-210: the skills picked for this chat, and the tool that reads them
 		const asks = new AskQueue();
 		if (skills) {
@@ -8500,7 +8503,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 		// CI-223: a chat from AnyAgent Web too (without this window's tab focus)
-		const toolGroups = !think.tools ? undefined : { sent: [...this.centralToolGroupsNow(chatSession?.toolGroups, web), ...mcp?.groupsAtStart(chatSession?.toolGroups) ?? [], ...webAtStart ? [WEB_GROUP] : []], onAdded: rememberGroups };
+		const toolGroups = !think.tools ? undefined : { sent: talksOnPage ? [WEB_GROUP] : [...this.centralToolGroupsNow(chatSession?.toolGroups, web), ...mcp?.groupsAtStart(chatSession?.toolGroups) ?? [], ...webToolsAtStart ? [WEB_GROUP] : []], onAdded: rememberGroups };
 		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
@@ -8544,7 +8547,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const language = answerLanguageOf(userText);
 		// UI-196: what the level decides: Quick has only the short prompt (who answers, AnyAgent's assistant, the language,
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
-		const parts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
+		const levelParts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
+		// CI-341: while he talks the model thinks as little as it can, whatever the chat's Thinking says
+		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true)), answerChecks: false } : {}) } : levelParts;
 		systemPrompt = parts.systemPrompt;
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
@@ -8600,14 +8605,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			},
 			onImagesRefused: options.onImagesRefused
 		});
-		if (canExplore) {
+		if (canExplore && !talksOnPage) {
 			systemPrompt += `\n\n${EXPLORE_GUIDANCE}`;
 		}
-		if (mcp?.prompt) {
+		if (mcp?.prompt && !talksOnPage) {
 			systemPrompt += `\n\n${mcp.prompt}`;
 		}
-		if (webPages) {
-			systemPrompt += `\n\n${webPromptBlock(webAtStart)}`;
+		if (webPages && !talksOnPage) {
+			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart)}`;
 		}
 		if (skills?.prompt) {
 			systemPrompt += `\n\n${skills.prompt}`;

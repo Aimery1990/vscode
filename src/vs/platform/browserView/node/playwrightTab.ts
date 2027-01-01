@@ -247,12 +247,30 @@ export class PlaywrightTab {
 		].join('\n');
 	}
 
-	private getAiSnapshot(page: playwright.Page, full: boolean): Promise<string> {
+	private async getAiSnapshot(page: playwright.Page, full: boolean): Promise<string> {
 		const options: IAiAriaSnapshotOptions = { mode: 'ai' };
 		if (!full) {
 			options._track = 'response';
 		}
+		// (CI-341: a frame that never loaded would be waited for with every snapshot; the rest of the page is there at once)
+		if (await this.hasSilentFrame(page)) {
+			try {
+				return await page.ariaSnapshot({ ...options, timeout: 700 });
+			} catch { /* a big page: with its whole time */ }
+		}
 		return page.ariaSnapshot(options);
+	}
+
+	/** CI-341: the frames that were asked and have not answered yet. */
+	private readonly _askedFrames = new WeakSet<playwright.Frame>();
+
+	private async hasSilentFrame(page: playwright.Page): Promise<boolean> {
+		const frames = page.frames().filter(f => f !== page.mainFrame());
+		await Promise.all(frames.filter(f => !this._askedFrames.has(f)).map(f => {
+			this._askedFrames.add(f);
+			return raceTimeout(f.evaluate(() => 1).then(() => { }, () => { }).then(() => { this._askedFrames.delete(f); }), 700);
+		}));
+		return frames.some(f => this._askedFrames.has(f));
 	}
 
 	private async runAndWaitForCompletion<T>(callback: (token: CancellationToken) => Promise<T>, token = CancellationToken.None): Promise<T> {
@@ -273,7 +291,7 @@ export class PlaywrightTab {
 
 		const requestedNavigation = requests.some(request => request.isNavigationRequest());
 		if (requestedNavigation) {
-			await this.page.mainFrame().waitForLoadState('load', { timeout: 10000 }).catch(() => { });
+			await this.page.mainFrame().waitForLoadState('load', { timeout: 1500 }).catch(() => { });
 			return result;
 		}
 
@@ -284,7 +302,7 @@ export class PlaywrightTab {
 		}
 		await raceCancellablePromises<unknown>([
 			Promise.all(promises),
-			timeout(5000) // Don't wait indefinitely for requests to finish
+			timeout(2000) // Don't wait indefinitely for requests to finish
 		]);
 
 		return result;
