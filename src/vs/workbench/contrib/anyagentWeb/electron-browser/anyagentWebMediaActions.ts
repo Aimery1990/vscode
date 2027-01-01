@@ -2,8 +2,12 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
-/** CI-332 (ANYAG-1329): hands the file of an MP3 / MP4 Player card to AnyAgent Web (rules: anyagentWebMedia.ts). */
+/**
+ * CI-332 (ANYAG-1329): hands the file and the subtitles of an MP3 / MP4 Player card to AnyAgent Web and keeps the
+ * dictation answers given there in the ticket (rules: anyagentWebMedia.ts).
+ */
 
+import { SequencerByKey } from '../../../../base/common/async.js';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { hasKey } from '../../../../base/common/types.js';
@@ -11,12 +15,17 @@ import { URI } from '../../../../base/common/uri.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { resolveMediaUri } from '../../voiceModels/browser/mediaSubtitleJob.js';
+import { noteDictationSavedElsewhere } from '../../voiceModels/common/dictationElsewhere.js';
+import { readMediaSubtitleDocument, resolveMediaUri } from '../../voiceModels/browser/mediaSubtitleJob.js';
+import { mergeDictation } from '../../voiceModels/common/dictation.js';
+import { parseMediaSubtitlesState } from '../../voiceModels/common/subtitleConfig.js';
 import { ITicketWorkflowRuntimeService } from '../../workflowsManager/browser/ticketWorkflowRuntime.js';
+import { writeTicketFile } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
 import { readTicketFileResolved } from '../../workspacesExplorer/browser/ticketFieldFiles.js';
 import { parseTicketMdValues } from '../../workspacesExplorer/common/ticketCustomValues.js';
-import { checkWebMediaPath, findMediaField, looksLikeMedia, mediaOfCard, soundCopyName, WEB_MEDIA_PIECE_BYTES, webMediaFileError, WebMediaRequest, webMediaVersion } from '../common/anyagentWebMedia.js';
-import { scheduleValueKey } from '../common/anyagentWebSchedule.js';
+import { checkWebMediaPath, findMediaField, looksLikeMedia, mediaOfCard, mediaValueOf, soundCopyName, subtitlesForWeb, WEB_MEDIA_PIECE_BYTES, webMediaFileError, WebMediaRequest, WebMediaSubtitles, webMediaVersion, webSubtitlesFile } from '../common/anyagentWebMedia.js';
+import { ANYAGENT_WEB_RUN_BY_NAME } from '../common/anyagentWebRequests.js';
+import { scheduleValueKey, setTicketMdCustomValue } from '../common/anyagentWebSchedule.js';
 import { AnyAgentWebActions } from './anyagentWebActions.js';
 import { takeSoundOut } from './mediaSoundCopy.js';
 
@@ -27,12 +36,14 @@ const SOUND_WAIT_MS = 10_000;
 /** A card looked up for one piece serves the next pieces for this long. */
 const CARD_KEPT_MS = 10_000;
 
-interface IMediaFile { readonly uri: URI; readonly name: string; readonly kind: 'audio' | 'video'; readonly mime: string; readonly size: number; readonly version: string; readonly rate: number; readonly label: string }
+interface IMediaFile { readonly uri: URI; readonly name: string; readonly kind: 'audio' | 'video'; readonly mime: string; readonly size: number; readonly version: string; readonly rate: number; readonly label: string; readonly subtitles: () => Promise<WebMediaSubtitles> }
 interface ISoundCopy { readonly uri: URI; readonly size: number }
 
 export class AnyAgentWebMedia {
 	/** version of the video → its sound-only copy, being made or ready (failed ones may be tried again) */
 	private readonly sounds = new Map<string, Promise<ISoundCopy>>();
+	/** Saving answers, one after another per ticket. */
+	private readonly saving = new SequencerByKey<string>();
 	private readonly kept = new Map<string, { readonly at: number; readonly file: Promise<IMediaFile> }>();
 
 	constructor(
@@ -46,7 +57,10 @@ export class AnyAgentWebMedia {
 	async handle(r: WebMediaRequest): Promise<unknown> {
 		if (r.action === 'info') {
 			const f = await this.file(r);
-			return { label: f.label, name: f.name, kind: f.kind, mime: f.mime, size: f.size, version: f.version, rate: f.rate, ...(r.sound && f.kind === 'video' ? { sound: await this.soundInfo(f) } : {}) };
+			return { label: f.label, name: f.name, kind: f.kind, mime: f.mime, size: f.size, version: f.version, rate: f.rate, ...(r.sound ? f.kind === 'video' ? { sound: await this.soundInfo(f) } : {} : { subtitles: await f.subtitles() }) };
+		}
+		if (r.action === 'dictation') {
+			return this.saving.queue(`${r.workspaceId}\n${r.ticketId}`, () => this.saveDictation(r));
 		}
 		const f = await this.keptFile(r);
 		if (r.version && r.version !== f.version) {
@@ -62,8 +76,7 @@ export class AnyAgentWebMedia {
 		return this.piece(f.uri, f.size, r.offset, { name: f.name, mime: f.mime, version: f.version });
 	}
 
-	/** The file the card points to now. */
-	private async file(r: WebMediaRequest): Promise<IMediaFile> {
+	private async card(r: WebMediaRequest) {
 		const t = await this.actions.find(r.workspaceId, r.ticketId);
 		const ticket = await this.runtime.getTicket(t.workspaceUri, t.folder.toString());
 		if (!ticket.success) {
@@ -73,8 +86,34 @@ export class AnyAgentWebMedia {
 		if (!field) {
 			throw new Error(`Ticket ${t.ticketId} does not have this player card any more. Refresh the page.`);
 		}
-		const values = parseTicketMdValues(await readTicketFileResolved(this.fileService, joinPath(t.folder, '.agents', 'ticket.md'), { form: 'exact' })).custom;
-		const card = mediaOfCard(field, values[scheduleValueKey(field, values)]);
+		const ticketMd = joinPath(t.folder, '.agents', 'ticket.md');
+		const content = await readTicketFileResolved(this.fileService, ticketMd, { form: 'exact' });
+		const values = parseTicketMdValues(content).custom;
+		const key = scheduleValueKey(field, values);
+		return { t, field, ticketMd, content, key, stored: values[key] as string | undefined };
+	}
+
+	/** Answers given on the phone: of the same sentence the newer one counts. Nothing else of the card changes. */
+	private async saveDictation(r: Extract<WebMediaRequest, { action: 'dictation' }>): Promise<unknown> {
+		const c = await this.card(r);
+		if (c.t.node?.removed || c.t.node?.category === 'Removed') {
+			throw new Error('This ticket is removed, so the dictation is not saved in it.');
+		}
+		const value = mediaValueOf(c.stored);
+		const before = parseMediaSubtitlesState(value).dictation ?? {};
+		const answers = mergeDictation(before, r.answers);
+		if (Object.entries(answers).some(([key, a]) => a !== before[key])) {
+			const stored = JSON.stringify({ ...value, dictation: answers });
+			await writeTicketFile(this.fileService, c.ticketMd, setTicketMdCustomValue(c.content, c.key, stored), { kind: 'User', name: ANYAGENT_WEB_RUN_BY_NAME });
+			noteDictationSavedElsewhere(c.t.folder, c.key, answers, stored);
+		}
+		return { answers };
+	}
+
+	/** The file the card points to now. */
+	private async file(r: WebMediaRequest): Promise<IMediaFile> {
+		const { t, field, stored } = await this.card(r);
+		const card = mediaOfCard(field, stored);
 		const type = checkWebMediaPath(card);
 		if (hasKey(type, { error: true })) {
 			throw new Error(type.error);
@@ -94,7 +133,14 @@ export class AnyAgentWebMedia {
 		if (!looksLikeMedia((await this.fileService.readFile(uri, { position: 0, length: 64 })).value.buffer)) {
 			throw new Error(`"${card.name}" is not a sound or video file, so it is not sent to the web.`);
 		}
-		return { uri, name: card.name, kind: type.kind, mime: type.mime, size, version: webMediaVersion(uri.toString(), size, stat.mtime ?? 0), rate: card.rate, label: String(field.label || field.id || 'Player') };
+		return {
+			uri, name: card.name, kind: type.kind, mime: type.mime, size, version: webMediaVersion(uri.toString(), size, stat.mtime ?? 0), rate: card.rate, label: String(field.label || field.id || 'Player'),
+			subtitles: async () => {
+				const value = mediaValueOf(stored);
+				const doc = await readMediaSubtitleDocument(this.fileService, t.folder, webSubtitlesFile(field, value)).catch(() => undefined);
+				return subtitlesForWeb(field, value, doc, { name: card.name, path: uri.fsPath, sizeBytes: size });
+			}
+		};
 	}
 
 	private keptFile(r: WebMediaRequest): Promise<IMediaFile> {

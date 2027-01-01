@@ -17505,6 +17505,19 @@ ${rawErr}
 							return;
 						}
 						this._saveMediaPlayerDataFromCard(card, fieldKey).catch(() => { });
+					},
+					// CI-332: the card takes the phone's answers over itself: it is not drawn anew, and its next save is a
+					// change of that value, not a conflict with it (like the Quiz card)
+					onSavedElsewhere: stored => {
+						if (this._ticketFileUri?.toString() !== ownerTicketFile) {
+							return;
+						}
+						for (const held of [this._customBase, this._lastParsedData?.customMetadata]) {
+							if (held) {
+								held[fieldKey] = stored;
+							}
+						}
+						this._valuesShownByCard.set(fieldKey, stored);
 					}
 				}, resolveMediaSubtitlesConfig(fieldProps), parseMediaSubtitlesState(this._storedMediaPlayerValue(fieldKey)));
 				cardSubtitlesPanel = panel;

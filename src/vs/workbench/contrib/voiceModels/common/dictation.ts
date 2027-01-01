@@ -106,6 +106,41 @@ export function findUnitAt(units: readonly IDictationUnit[], t: number): number 
 	return units.length - 1;
 }
 
+/** Where playback stops at the end of a unit: just before it, so nothing of the next one is heard. */
+export function isAtUnitEnd(unit: IDictationUnit, t: number): boolean {
+	return t >= unit.end - 0.03;
+}
+
+/**
+ * The unit to pick when Play is pressed at `t`, and where to jump to first (if anywhere); undefined: the one at `index`
+ * stays. After a stop at the end of a unit it is the next one, from its start (CI-137): picking it by time could pick
+ * the same one again and stop at once.
+ */
+export function unitOnPlay(units: readonly IDictationUnit[], index: number, t: number, autoPause: boolean): { readonly index: number; readonly seek?: number } | undefined {
+	const unit = units[index];
+	if (unit && autoPause && t >= unit.end - 0.05 && t < unit.end + 0.3 && index + 1 < units.length) {
+		return { index: index + 1, seek: units[index + 1].start };
+	}
+	return !unit || t < unit.start - 0.3 || t >= unit.end - 0.05 ? { index: findUnitAt(units, t) } : undefined;
+}
+
+/** The stored answer for `text` typed for a unit. */
+export function dictationAnswer(reference: string, text: string, at: number): IDictationAnswer {
+	const diff = diffWords(reference, text);
+	return { text, correct: diff.correct, total: diff.total, score: Math.round(diff.score * 1000) / 1000, at };
+}
+
+/** CI-332: answers given in two places (computer and phone): of the same unit the newer one counts. */
+export function mergeDictation(a: Readonly<Record<string, IDictationAnswer>>, b: Readonly<Record<string, IDictationAnswer>>): Record<string, IDictationAnswer> {
+	const out: Record<string, IDictationAnswer> = { ...a };
+	for (const [key, answer] of Object.entries(b)) {
+		if (!out[key] || answer.at > out[key].at) {
+			out[key] = answer;
+		}
+	}
+	return out;
+}
+
 const EDGE_PUNCT = /^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu;
 
 /** Lower-case, NFC, unify apostrophes / dashes, strip punctuation at the word edges. Accents are kept (they matter in French). */

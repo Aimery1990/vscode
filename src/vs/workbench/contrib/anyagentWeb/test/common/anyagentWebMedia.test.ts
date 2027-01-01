@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { hasKey } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { checkWebMediaPath, findMediaField, looksLikeMedia, mediaOfCard, parseWebMediaRequest, soundCopyName, webMediaFileError, webMediaVersion } from '../../common/anyagentWebMedia.js';
+import { checkWebMediaPath, findMediaField, looksLikeMedia, mediaOfCard, parseWebMediaRequest, readDictationAnswers, soundCopyName, subtitlesForWeb, webMediaFileError, webMediaVersion, webSubtitlesFile } from '../../common/anyagentWebMedia.js';
 
 suite('AnyAgent Web media (CI-332)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -30,6 +30,25 @@ suite('AnyAgent Web media (CI-332)', () => {
 			{ path: '/a/template.mp4', name: 'Template', rate: 1.5 }, { path: '/a/template.mp4', name: 'Template', rate: 1.5 }, { path: 'attachments/b.mp3', name: 'b.mp3', rate: 1.5 },
 			{ path: '/x/c.mp4', name: 'C', rate: 2 }, { path: '/x/old.mp4', name: 'Template', rate: 1.5 }, { path: '', name: 'Template', rate: 1.5 }
 		]);
+	});
+
+	test('dictation answers from the phone: only whole, sensible ones; a clock ahead counts as now', () => {
+		const a = { text: 'the cat', correct: 2, total: 3, score: 0.667, at: 50 };
+		assert.deepStrictEqual(readDictationAnswers({ 'seg@1.20': { ...a, more: 1 }, 's5@10.00': { ...a, at: 900 } }, 100), { 'seg@1.20': a, 's5@10.00': { ...a, at: 100 } });
+		assert.deepStrictEqual([undefined, {}, { __proto__x: a }, { 'seg@1.2': a }, { 'seg@1.20': { ...a, correct: 4 } }, { 'seg@1.20': { ...a, score: 2 } }, { 'seg@1.20': { ...a, text: ' ' } }, { 'seg@1.20': { ...a, text: 'x'.repeat(6000) } }, { 'seg@1.20': 5 }].map(x => readDictationAnswers(x, 100)), new Array(9).fill(undefined));
+		assert.strictEqual(parseWebMediaRequest('media.dictation', { ...of, answers: { 'seg@1.20': a } }).ok, true);
+	});
+
+	test('the subtitles of a card: off, not made, ready with the card\'s settings, for another file', () => {
+		const field = { mediaSubtitlesEnabled: true, mediaSubtitleDisplayMode: 'scroll', mediaDictationSeconds: 7 };
+		const value = { subtitlesFile: 'attachments/subtitles_lesson.json', dictationUnit: 'seconds', dictation: { 'seg@1.00': { text: 'a', correct: 1, total: 1, score: 1, at: 5 } } };
+		const doc = { version: 1 as const, mediaName: 'a.mp4', mediaSize: 10, provider: '', model: '', createdAt: 0, segments: [{ start: 1, end: 2, text: 'a' }] };
+		assert.deepStrictEqual([webSubtitlesFile(field, value), webSubtitlesFile({}, value), webSubtitlesFile(field, { subtitlesFile: '../secret.json' }), webSubtitlesFile(field, {})], ['attachments/subtitles_lesson.json', undefined, undefined, undefined]);
+		assert.deepStrictEqual([subtitlesForWeb({}, value, doc, {}), subtitlesForWeb(field, value, undefined, {})], [{ state: 'off' }, { state: 'none' }]);
+		const ready = { state: 'ready', segments: doc.segments, mode: 'scroll', unit: 'seconds', seconds: 7, autoPause: true, answers: value.dictation };
+		assert.deepStrictEqual(subtitlesForWeb(field, value, doc, { name: 'a.mp4', sizeBytes: 10 }), ready);
+		const notes = [{ name: 'a.mp4', sizeBytes: 11 }, { name: 'b.mp4' }].map(m => { const s = subtitlesForWeb(field, value, doc, m); return s.state === 'ready' ? s.note : undefined; });
+		assert.deepStrictEqual(notes.map(n => /changed since|extracted from "a\.mp4"/.exec(n ?? '')?.[0]), ['changed since', 'extracted from "a.mp4"']);
 	});
 
 	test('only sound and video files are sent', () => {

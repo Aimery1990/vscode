@@ -531,6 +531,16 @@ export function findLastStartedSegment(segments: readonly ISubtitleSegment[], t:
 	return ans;
 }
 
+/** The line to show at `t`: the one playing, or the previous one during a short pause; -1 when there is none. */
+export function currentLineIndex(segments: readonly ISubtitleSegment[], t: number): number {
+	const idx = findSegmentAt(segments, t);
+	if (idx >= 0) {
+		return idx;
+	}
+	const last = findLastStartedSegment(segments, t);
+	return last >= 0 && t - segments[last].end < 0.8 ? last : -1;
+}
+
 function pad(n: number, width: number): string {
 	return String(n).padStart(width, '0');
 }
