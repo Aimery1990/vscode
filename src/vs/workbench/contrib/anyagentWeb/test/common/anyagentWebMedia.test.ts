@@ -5,7 +5,7 @@
 import assert from 'assert';
 import { hasKey } from '../../../../../base/common/types.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { checkWebMediaPath, findMediaField, looksLikeMedia, mediaOfCard, parseWebMediaRequest, soundCopyName, webMediaFileError, webMediaVersion } from '../../common/anyagentWebMedia.js';
+import { checkWebMediaPath, findMediaField, isTtsCard, looksLikeMedia, mediaOfCard, parseWebMediaRequest, readDictationAnswers, readTtsDictation, soundCopyName, subtitlesForWeb, ttsDictationFile, ttsOfCard, webMediaFileError, webMediaVersion, webSubtitlesFile } from '../../common/anyagentWebMedia.js';
 
 suite('AnyAgent Web media (CI-332)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -32,6 +32,25 @@ suite('AnyAgent Web media (CI-332)', () => {
 		]);
 	});
 
+	test('dictation answers from the phone: only whole, sensible ones; a clock ahead counts as now', () => {
+		const a = { text: 'the cat', correct: 2, total: 3, score: 0.667, at: 50 };
+		assert.deepStrictEqual(readDictationAnswers({ 'seg@1.20': { ...a, more: 1 }, 's5@10.00': { ...a, at: 900 } }, 100), { 'seg@1.20': a, 's5@10.00': { ...a, at: 100 } });
+		assert.deepStrictEqual([undefined, {}, { __proto__x: a }, { 'seg@1.2': a }, { 'seg@1.20': { ...a, correct: 4 } }, { 'seg@1.20': { ...a, score: 2 } }, { 'seg@1.20': { ...a, text: ' ' } }, { 'seg@1.20': { ...a, text: 'x'.repeat(6000) } }, { 'seg@1.20': 5 }].map(x => readDictationAnswers(x, 100)), new Array(9).fill(undefined));
+		assert.strictEqual(parseWebMediaRequest('media.dictation', { ...of, answers: { 'seg@1.20': a } }).ok, true);
+	});
+
+	test('the subtitles of a card: off, not made, ready with the card\'s settings, for another file', () => {
+		const field = { mediaSubtitlesEnabled: true, mediaSubtitleDisplayMode: 'scroll', mediaDictationSeconds: 7 };
+		const value = { subtitlesFile: 'attachments/subtitles_lesson.json', dictationUnit: 'seconds', dictation: { 'seg@1.00': { text: 'a', correct: 1, total: 1, score: 1, at: 5 } } };
+		const doc = { version: 1 as const, mediaName: 'a.mp4', mediaSize: 10, provider: '', model: '', createdAt: 0, segments: [{ start: 1, end: 2, text: 'a' }] };
+		assert.deepStrictEqual([webSubtitlesFile(field, value), webSubtitlesFile({}, value), webSubtitlesFile(field, { subtitlesFile: '../secret.json' }), webSubtitlesFile(field, {})], ['attachments/subtitles_lesson.json', undefined, undefined, undefined]);
+		assert.deepStrictEqual([subtitlesForWeb({}, value, doc, {}), subtitlesForWeb(field, value, undefined, {})], [{ state: 'off' }, { state: 'none' }]);
+		const ready = { state: 'ready', segments: doc.segments, mode: 'scroll', unit: 'seconds', seconds: 7, autoPause: true, answers: value.dictation };
+		assert.deepStrictEqual(subtitlesForWeb(field, value, doc, { name: 'a.mp4', sizeBytes: 10 }), ready);
+		const notes = [{ name: 'a.mp4', sizeBytes: 11 }, { name: 'b.mp4' }].map(m => { const s = subtitlesForWeb(field, value, doc, m); return s.state === 'ready' ? s.note : undefined; });
+		assert.deepStrictEqual(notes.map(n => /changed since|extracted from "a\.mp4"/.exec(n ?? '')?.[0]), ['changed since', 'extracted from "a.mp4"']);
+	});
+
 	test('only sound and video files are sent', () => {
 		const check = (path: string) => checkWebMediaPath({ path, name: path, rate: 1 });
 		assert.deepStrictEqual([check('/x/a.MP4'), check('/x/a.mp3')], [{ kind: 'video', mime: 'video/mp4' }, { kind: 'audio', mime: 'audio/mpeg' }]);
@@ -40,6 +59,24 @@ suite('AnyAgent Web media (CI-332)', () => {
 		const bytes = (s: string) => Uint8Array.from(s, c => c.charCodeAt(0));
 		assert.deepStrictEqual(['\0\0\0\x20ftypisom', 'ID3\x04', 'RIFF1234WAVE', 'OggS', '\x1a\x45\xdf\xa3', '\xff\xfb'].map(s => looksLikeMedia(bytes(s))), [true, true, true, true, true, true]);
 		assert.deepStrictEqual(['PASSWORD=secret', 'RIFF1234WEBP', '\x89PNG', ''].map(s => looksLikeMedia(bytes(s))), [false, false, false, false]);
+	});
+
+	test('an Audio / TTS card: its own sound with the text that was read, else the template\'s sound with the template\'s text', () => {
+		const field = { id: 'listen', label: 'Listen', type: 'TTS', defaultContent: 'Salut.', ttsAudioDataUrl: 'data:audio/wav;base64,AA', ttsPlaybackRate: 0.8 };
+		assert.deepStrictEqual([findMediaField([field], 'listen') === field, isTtsCard(field), isTtsCard({ type: 'media_player' })], [true, true, false]);
+		const own = { audioRelativePath: 'attachments/a.mp3', text: 'Bonjour {name}.', ttsPlaybackRate: 1.5 };
+		assert.deepStrictEqual(ttsOfCard(field, JSON.stringify({ ...own, lastSynthesizedText: 'Bonjour Claire.' })), { path: 'attachments/a.mp3', template: undefined, rate: 1.5, label: 'Listen', text: 'Bonjour Claire.' });
+		assert.strictEqual(ttsOfCard(field, JSON.stringify(own)).text, '', 'a text with a {variable} is not what is heard');
+		// (the ticket's own text was not read yet: the template's sound reads the template's text)
+		assert.deepStrictEqual(ttsOfCard(field, JSON.stringify({ text: 'Another text.' })), { path: '', template: field.ttsAudioDataUrl, rate: 0.8, label: 'Listen', text: 'Salut.' });
+		assert.strictEqual(ttsOfCard(field, 'None').text, 'Salut.');
+	});
+
+	test('the dictation answers of an Audio / TTS card belong to one sound of one ticket', () => {
+		const answers = { 'seg@1.00': { text: 'a', correct: 1, total: 1, score: 1, at: 5 } };
+		const json = JSON.stringify({ version: 1, ticket: 'W-1', sound: 'abc', dictation: answers });
+		assert.deepStrictEqual([readTtsDictation(json, 'W-1', 'abc'), readTtsDictation(json, 'W-1', 'new'), readTtsDictation(json, 'W-2', 'abc'), readTtsDictation('{', 'W-1', 'abc')], [answers, {}, {}, {}]);
+		assert.strictEqual(ttsDictationFile('Listen 1/../x'), 'attachments/dictation_listen_1____x.json');
 	});
 
 	test('a changed file has another version, which does not show its path', () => {

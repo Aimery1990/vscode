@@ -64,7 +64,7 @@ import { checkWebAudioOffset, checkWebAudioPath, IWebAudioPath } from './anyagen
 import { IScheduleComponentConfig } from '../../customModules/common/scheduleComponent.js';
 import { describeRunRecordBy, describeRunRecordChecks, describeRunRecordOutcome, ITicketRunRecord } from '../../workflowsManager/common/ticketRunHistory.js';
 
-export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'agent.graph', 'agent.runs', 'agent.runLog', 'quiz.get', 'quiz.unlock', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score', 'media.info', 'media.piece'];
+export const ANYAGENT_WEB_METHODS: readonly string[] = ['listWorkspaces', 'getTree', 'getTicket', 'getHistory', 'chat.send', 'chat.poll', 'chat.list', 'chat.open', 'getBoard', 'runTicket', 'getRunState', 'getWorkflow', 'getWorkflowNode', 'memory.list', 'memory.delete', 'memory.undo', 'schedule.get', 'schedule.set', 'tts.audio', 'chat.image', 'permission.answer', 'permission.access', 'permission.grant', 'permission.waiting', 'runCard', 'stopRun', 'resumeWorkflow', 'memory.chat', 'folders.list', 'answerDecision', 'chat.transcribe', 'chat.models', 'chat.settings', 'chat.stop', 'agent.steps', 'agent.graph', 'agent.runs', 'agent.runLog', 'quiz.get', 'quiz.unlock', 'quiz.submit', 'quiz.play', 'quiz.again', 'quiz.media', 'quiz.score', 'media.info', 'media.piece', 'media.dictation'];
 
 /** UI-113: the only method that changes something (it runs a ticket, like its Run button). */
 export const ANYAGENT_WEB_RUN_METHOD = 'runTicket';
@@ -551,7 +551,8 @@ export function planAnyAgentWebRequest(method: string, params: unknown): AnyAgen
 			return { kind: 'ttsAudio', workspaceId, ticketId, audio: audio.value, offset: offset.value };
 		}
 		case 'media.info':
-		case 'media.piece': {
+		case 'media.piece':
+		case 'media.dictation': {
 			const m = parseWebMediaRequest(method, p);
 			return m.ok ? { kind: 'media', request: m.request } : { kind: 'error', error: m.error };
 		}

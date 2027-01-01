@@ -14,8 +14,9 @@ import { IDialogService, IFileDialogService } from '../../../../../platform/dial
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IVoiceModelService } from '../../../voiceModels/common/voiceModel.js';
 import { confirmLargeMediaDecode, confirmSubtitleReextract, extractMediaSubtitleDocument, readMediaSubtitleDocument, resolveMediaUri, writeMediaSubtitleDocument } from '../../../voiceModels/browser/mediaSubtitleJob.js';
-import { findLastStartedSegment, findSegmentAt, formatClock, ISubtitleDocument, ISubtitleSegment, matchSubtitleDocument, toSrt, toVtt } from '../../../voiceModels/common/subtitles.js';
-import { buildDictationUnits, DictationUnitKind, diffWords, findUnitAt, IDictationAnswer, IDictationUnit, IWordDiffOp, MIN_DICTATION_SECONDS } from '../../../voiceModels/common/dictation.js';
+import { dictationSavedElsewhere, onDictationSavedElsewhere } from '../../../voiceModels/common/dictationElsewhere.js';
+import { currentLineIndex, findLastStartedSegment, formatClock, ISubtitleDocument, ISubtitleSegment, matchSubtitleDocument, toSrt, toVtt } from '../../../voiceModels/common/subtitles.js';
+import { buildDictationUnits, dictationAnswer, DictationUnitKind, diffWords, findUnitAt, IDictationAnswer, IDictationUnit, isAtUnitEnd, IWordDiffOp, mergeDictation, MIN_DICTATION_SECONDS, unitOnPlay } from '../../../voiceModels/common/dictation.js';
 import { dictationModeToggleTitle, IMediaSubtitlesConfig, IMediaSubtitlesState, SubtitleDisplayMode } from '../../../voiceModels/common/subtitleConfig.js';
 
 /** What the media player card provides to the subtitle panel. */
@@ -31,6 +32,8 @@ export interface IMediaSubtitlesHost {
 	getMediaSource(): { readonly name: string; readonly path?: string; readonly blobUrl?: string } | undefined;
 	/** Persists the panel state into the ticket's data for this field. */
 	saveState(state: IMediaSubtitlesState): void;
+	/** CI-332: AnyAgent Web saved dictation answers; `stored` is the field's whole value in the ticket now. */
+	onSavedElsewhere?(stored: string): void;
 }
 
 const ACCENT = '#38bdf8';
@@ -130,6 +133,14 @@ export class MediaSubtitlesPanel extends Disposable {
 		this.unitSeconds = Math.max(MIN_DICTATION_SECONDS, initialState.dictationSeconds ?? config.dictationSeconds);
 		this.autoPause = initialState.dictationAutoPause ?? config.autoPause;
 		this.answers = { ...(initialState.dictation ?? {}) };
+		if (host.ticketFolder) {
+			// CI-332: answers given on the phone, also when this page was drawn from an older copy of the ticket
+			this.answers = mergeDictation(this.answers, dictationSavedElsewhere(host.ticketFolder, host.fieldKey));
+			this._register(onDictationSavedElsewhere(host.ticketFolder, host.fieldKey, (answers, stored) => {
+				host.onSavedElsewhere?.(stored);
+				this.takeOver(answers);
+			}));
+		}
 		this.subtitlesFile = initialState.subtitlesFile;
 		this.saveScheduler = this._register(new RunOnceScheduler(() => this.host.saveState(this.getState()), 400));
 
@@ -528,15 +539,12 @@ export class MediaSubtitlesPanel extends Disposable {
 			return;
 		}
 		if (this.mode === 'dictation' && this.units.length > 0) {
-			const unit = this.units[this.unitIndex];
-			const t = media.currentTime;
-			if (unit && this.autoPause && t >= unit.end - 0.05 && t < unit.end + 0.3 && this.unitIndex + 1 < this.units.length) {
-				// Play after a stop at the end of a unit: the next unit, from its start (CI-137). Picking the unit by
-				// time could pick the same one again (the stop lands just before its end) and stop at once.
-				this.selectUnit(this.unitIndex + 1);
-				media.currentTime = this.units[this.unitIndex].start;
-			} else if (!unit || t < unit.start - 0.3 || t >= unit.end - 0.05) {
-				this.selectUnit(findUnitAt(this.units, t));
+			const next = unitOnPlay(this.units, this.unitIndex, media.currentTime, this.autoPause);
+			if (next) {
+				this.selectUnit(next.index);
+			}
+			if (next?.seek !== undefined) {
+				media.currentTime = next.seek;
 			}
 		}
 		this.startLoop();
@@ -576,7 +584,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		if (this.mode === 'dictation' && this.units.length > 0) {
 			const unit = this.units[this.unitIndex];
 			if (this.autoPause) {
-				if (unit && media.currentTime >= unit.end - 0.03) {
+				if (unit && isAtUnitEnd(unit, media.currentTime)) {
 					media.pause();
 					this.answerInput.focus();
 				}
@@ -620,23 +628,12 @@ export class MediaSubtitlesPanel extends Disposable {
 		this._onDidChangeState.fire();
 	}
 
-	/** The line to show at `t`: the one playing, or the previous one during a short pause. */
-	private currentLineIndex(t: number): number {
-		const idx = findSegmentAt(this.segments, t);
-		if (idx >= 0) {
-			return idx;
-		}
-		const last = findLastStartedSegment(this.segments, t);
-		// Keep the previous line during short pauses.
-		return last >= 0 && t - this.segments[last].end < 0.8 ? last : -1;
-	}
-
 	private renderCaption(t: number): void {
 		const caption = this.fsCaption;
 		if (!caption || !this.captionsOn || this.mode === 'dictation') {
 			return;
 		}
-		const idx = this.currentLineIndex(t);
+		const idx = currentLineIndex(this.segments, t);
 		if (idx !== this.lastCaptionIndex) {
 			this.lastCaptionIndex = idx;
 			caption.textContent = idx >= 0 ? this.segments[idx].text : '\u2026';
@@ -651,7 +648,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		const t = this.currentTime();
 		this.renderCaption(t);
 		if (this.mode === 'single') {
-			const idx = this.currentLineIndex(t);
+			const idx = currentLineIndex(this.segments, t);
 			if (idx !== this.lastShownIndex) {
 				this.lastShownIndex = idx;
 				this.singleText.textContent = idx >= 0 ? this.segments[idx].text : '\u2026';
@@ -774,6 +771,20 @@ export class MediaSubtitlesPanel extends Disposable {
 		this.renderDictation();
 	}
 
+	/** CI-332: answers saved in the ticket by AnyAgent Web. What is being typed here stays. */
+	private takeOver(saved: Readonly<Record<string, IDictationAnswer>>): void {
+		this.answers = mergeDictation(this.answers, saved);
+		const unit = this.units[this.unitIndex];
+		const typed = this.answerInput.value.trim();
+		if (unit && (!typed || typed === this.checkedText)) {
+			this.loadAnswerIntoInput();
+		}
+		this.renderDictation();
+		if (Object.entries(this.answers).some(([key, a]) => !saved[key] || a.at > saved[key].at)) {
+			this.scheduleSave(); // an answer of this page is not in the ticket yet
+		}
+	}
+
 	private onAnswerKeyDown(e: KeyboardEvent): void {
 		e.stopPropagation();
 		const ctrl = e.ctrlKey && !e.metaKey && !e.altKey;
@@ -805,8 +816,7 @@ export class MediaSubtitlesPanel extends Disposable {
 		if (!unit) {
 			return;
 		}
-		const diff = diffWords(unit.reference, text);
-		this.answers = { ...this.answers, [unit.key]: { text, correct: diff.correct, total: diff.total, score: Math.round(diff.score * 1000) / 1000, at: Date.now() } };
+		this.answers = { ...this.answers, [unit.key]: dictationAnswer(unit.reference, text, Date.now()) };
 		this.checkedText = text;
 		this.renderDictation();
 		this.scheduleSave();
