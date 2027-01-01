@@ -547,6 +547,31 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.ok(b.sent.some(t => /"new_part"/.test(t)));
 	});
 
+	test('UI-272: a part that begins without its points is asked for them once, beside its first result; what it says then is true of the whole part', async () => {
+		const points = ['a is red', 'b is red', 'c is red'].map((point, i) => ({ from: 'request', point, cases: [`${'abc'[i]}.txt is right`], stage: i < 2 ? 'Red' : 'Check' }));
+		const on = (file: string, new_part?: string, ...for_points: number[]) => ({ name: 'write_file', args: { path: file, content: 'red', ...(new_part ? { new_part } : {}), ...(for_points.length ? { for_points } : {}) } });
+		const b = bench({ 'a.txt': 'blue' }, {
+			list: () => act({ name: LIST_POINTS_TOOL, args: { points, stages: [{ title: 'Red' }, { title: 'Check' }] } }),
+			look: () => ({ right: ['1.1', '2.1', '3.1'].map(c => ({ case: c, seen: 'right' })) }),
+			work: { T1: [act(read('a.txt')), act(on('c.txt', 'Try it', 3)), act(on('a.txt', 'Paint')), act(on('d.txt')), act(on('b.txt', undefined, 1, 2)), act(on('e.txt', 'Clean')), act(on('f.txt', 'Paint')), act(on('g.txt', 'Look', 9)), say('Done.')] }
+		}, { request: points.map(p => p.point).join('\n') });
+		const now: string[] = [];
+		disposables.add(b.store.onDidAdd(e => {
+			if (e.e === 'part') {
+				now.push(`${e.title}${e.unsaid ? '?' : ''}`);
+			} else if (e.e === 'req_now') {
+				now.push(`now ${e.working?.join(',')}${e.part ? ' of the part' : ''}`);
+			} else if (e.e === 'action' && e.state === 'running') {
+				now.push(e.target);
+			}
+		}));
+		await b.run(runOneAi);
+		assert.deepStrictEqual(now.filter(x => x !== 'now undefined'), ['a.txt', 'Try it', 'now R3', 'c.txt', 'Paint?', 'a.txt', 'd.txt', 'now R1,R2 of the part', 'b.txt', 'Clean?', 'e.txt', 'Paint?', 'f.txt', 'Look?', 'g.txt']);
+		assert.deepStrictEqual(b.store.job.tasks[0].steps[0].attempts[0].actions.map(x => x.unsaid ? '?' : x.serves?.join()), [undefined, 'R3', 'R1,R2', 'R1,R2', 'R1,R2', '?', '?', '?']);
+		const last = b.sent.reduce((x, y) => y.split('you did not say for which points').length > x.split('you did not say for which points').length ? y : x);
+		assert.deepStrictEqual([...last.matchAll(/you did not say for which points of the request the part \W*(\w+)/g)].map(m => m[1]), ['Paint', 'Clean', 'Look'], 'each part once');
+	});
+
 	test('AI-68: a check that takes minutes fails again and again: it is told once what to do first, and the page has it', async () => {
 		const run = command('has a.txt red && node check.mjs');
 		const { now } = Date;

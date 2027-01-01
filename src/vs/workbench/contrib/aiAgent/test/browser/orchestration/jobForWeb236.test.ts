@@ -68,7 +68,7 @@ suite('UI-236: the graph for the phone', () => {
 			[['Read the task', 'Work', 'Stage 1 Read [protected]/plan.txt', 'Stage 2 The page', 'Check', 'Corrections', 'Check again', 'Result'], 'Stage 2', true, false]);
 		assert.deepStrictEqual([boxes.filter(b => b.frame).map(b => b.id), boxes.filter(b => b.toCome).map(b => b.id)], [['Work'], ['Check', 'Corrections', 'Check again', 'Result']], 'UI-259: they are there from the beginning, still to come');
 		const line = head!.map(words).join(' ');
-		assert.ok(/Step 1 Work on R2 \u00b7 working \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not begun/.test(line), line);
+		assert.ok(/Step 1 Work on R2 \u00b7 working \u00b7 Stage 2 The page/.test(line) && /1 being worked on, 1 not named by the AI yet/.test(line), line);
 		const open = (await webGraphOfJob(w, { width: 360, task: 'Stage 2', open: ['f:R2', 'f:R2:s1', 'f:R2:7'] }, safe)).task!.parts.map(words).join(' ');
 		assert.ok(/1 action/.test(open) && /\[protected\]\/plan\.txt/.test(open) && !open.includes(SECRET), open);
 		// what the AI said before a protected call is not told, but the numbers of the steps are those of the computer

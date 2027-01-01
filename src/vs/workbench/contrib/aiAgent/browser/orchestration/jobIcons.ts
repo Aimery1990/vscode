@@ -119,6 +119,7 @@ export function requirementVisual(r: IJobRequirement, live: boolean): IJobVisual
 const STANDS_VISUALS: Readonly<Record<Stands, IJobVisual>> = {
 	unknown: REQUIREMENT_VISUALS.open,
 	not_begun: REQUIREMENT_VISUALS.open,
+	not_said: REQUIREMENT_VISUALS.open,
 	working: RUNS,
 	worked_on: { icon: Codicon.circleFilled, tone: 'muted' },
 	checking: RUNS,

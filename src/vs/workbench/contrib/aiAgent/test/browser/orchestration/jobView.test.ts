@@ -612,6 +612,22 @@ suite('Agent engine: the view of a job', () => {
 		assert.deepStrictEqual([seen()[1].slice(0, 9), v.all('.job-detail [data-req]').map(el => el.dataset.req)], ['v Stage 2', ['R2']], 'a click on a stage opens it below; the check says what is wrong');
 	});
 
+	test('UI-272: what the AI did without a word what for has a row of its own, which is always there while the run goes on', () => {
+		const s = oneAiJob();
+		const v = show(s.source());
+		const row = () => v.texts('.job-not-assigned > summary .job-aside');
+		const draw = (...more: JobEventInput[]) => { s.add(1, ...more); v.view.draw(s.source()); return row(); };
+		const call = (no: number): JobEventInput => ({ e: 'action', on: 'T1/S1', n: 1, no, tool: 'anyagent_edit_file', target: 'a.txt', state: 'ok' });
+		const first = v.one('.job-not-assigned');
+		assert.deepStrictEqual([row(), draw({ e: 'req_now', working: ['R3'] }, { e: 'stage_now', id: 'S2' }, call(1)), draw({ e: 'part', id: 'P1', title: 'Paint it', unsaid: true }, call(2))], [['none'], ['none'], ['1 step1 action']]);
+		const box = () => v.all('.job-node[data-stage]').map(el => textOf(el).replace(/\s+/g, ' '));
+		assert.match(box()[0], /The AI has not said.*if it began/);
+		v.click('.job-not-assigned > summary');
+		assert.deepStrictEqual(v.texts('.job-not-assigned .job-work-step .job-title'), ['Step 2 Paint it']);
+		assert.deepStrictEqual([draw({ e: 'req_now', working: ['R1'], part: true }, { e: 'stage_now', id: 'S1' }, call(3)), v.one('.job-not-assigned') === first, v.texts('.job-not-assigned .job-none')], [['none'], true, ['Nothing so far.']]);
+		assert.deepStrictEqual(draw({ e: 'end', state: 'stopped' }), [], 'over, and nothing was left without a word');
+	});
+
 	test('UI-246: one AI: the line about now, each requirement with what was done for it and how it was checked, and all of the work apart from the last one', () => {
 		const on = 'T1/S1';
 		const s = oneAiJob(false);

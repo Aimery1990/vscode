@@ -481,7 +481,7 @@ export function boxWords(job: IJob, b: Pick<IGraphBox, 'id' | 'end' | 'isFrame'>
 		const { label, count } = stageWords(stage);
 		const on = stagesInGraph(job, running).filter(s => stage.stage!.needs.includes(s.stage!.id)).map(s => s.id);
 		// (a box has room for two short lines: the longest label is cut in two)
-		const lines = !label ? [count] : stage.state === 'worked_on' && !/ of /.test(count) ? label.split(/(?<=,) /).map(x => x.replace(/,$/, '')) : [stage.state === 'worked_on' ? 'Not checked yet' : label, count];
+		const lines = !label ? [count] : stage.state === 'not_said' ? label.split(/ (?=if )/) : stage.state === 'worked_on' && !/ of /.test(count) ? label.split(/(?<=,) /).map(x => x.replace(/,$/, '')) : [stage.state === 'worked_on' ? 'Not checked yet' : label, count];
 		return { state: stage.state, title: stage.stage!.title, visual: standsVisual(stage.state, running), words: label ?? count, second: label && count, ...(on.length ? { more: `Builds on ${on.join(', ')}` } : {}), lines };
 	}
 	const t = taskOf(job, b.id)!;

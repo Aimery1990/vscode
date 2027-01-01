@@ -176,6 +176,8 @@ export interface IJobAction {
 	notRun?: string;
 	/** UI-246: the requirements the AI worked on when it made it (`req_now`). Not there: none was named, or all of them were. */
 	readonly serves?: readonly string[];
+	/** UI-272: it belongs to a part of which the AI has not said for which requirements it is. */
+	readonly unsaid?: true;
 	/** UI-246: the part of the work it belongs to, by its place in IJob.parts. Not there: none was named in this attempt yet. */
 	readonly part?: number;
 	/** When it began (of one that was not run: when that was noted). */
@@ -454,6 +456,8 @@ export interface IJob {
 	/** In the order they began. `partNow`: the place of the one that goes on; a new attempt begins without one. */
 	readonly parts: IJobPart[];
 	partNow?: number;
+	/** UI-272: the AI has not said for which requirements the part is that goes on. */
+	partUnsaid?: true;
 	/** In the order they were made; a parent before its parts. */
 	readonly tasks: IJobTask[];
 	readonly use: Record<JobRole, ITokenUse>;
@@ -488,10 +492,14 @@ interface IJobEvents {
 	/**
 	 * What is worked on or tried now, by the ids of the requirements (IRequirementsNow). A list that is not there changes nothing.
 	 * `working` and `checking` replace the ones before, which were worked on or tried then; `worked` adds to what it was.
+	 * `part`: the AI says it of the part that goes on, so it is true of all that was done in it so far.
 	 */
-	req_now: { working?: readonly string[]; worked?: readonly string[]; checking?: readonly string[] };
-	/** Right before the first action of a part of the work. `working` as in `req_now`; the id is only a name: one that comes again is a new part. */
-	part: { id: string; title: string; working?: readonly string[] };
+	req_now: { working?: readonly string[]; worked?: readonly string[]; checking?: readonly string[]; part?: true };
+	/**
+	 * Right before the first action of a part of the work. `working` as in `req_now`; the id is only a name: one that comes again is a new part.
+	 * `unsaid`: the AI did not say for which requirements it is: it is not for those of the part before it (UI-272).
+	 */
+	part: { id: string; title: string; working?: readonly string[]; unsaid?: true };
 	req_state: { id: string; state: RequirementState; now?: RequirementNow; why?: string; missing?: string };
 	/** A task is added or said anew (its needs come as `need` events). */
 	task: { id: string; parent?: string; title: string; why?: string; serves: readonly string[]; output: 'change' | 'answer'; doneWhen: readonly string[]; gives?: readonly string[]; changes?: readonly string[]; size: 'small' | 'large'; by: IJobTask['by']; repairs?: string; broke?: readonly string[]; proofs?: readonly string[] };
@@ -790,13 +798,28 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			job.stageNow = ev.id;
 			return true;
 		case 'req_now':
-			return sayNow(job, ev);
+			if (!sayNow(job, ev)) {
+				return false;
+			}
+			if (ev.part && job.partUnsaid) {
+				const serves = servedNow(job);
+				for (const x of currentAttempt(job.tasks.at(-1)?.steps.at(-1))?.actions ?? []) {
+					if (x.unsaid && x.part === job.partNow) {
+						Object.assign(x, { unsaid: undefined, serves } satisfies Partial<IJobAction>);
+					}
+				}
+			}
+			// (what the program says it works on now: what was done before in this part stays as it is)
+			job.partUnsaid = ev.working ? undefined : job.partUnsaid;
+			return true;
 		case 'part':
 			if (!ev.title.trim()) {
 				return false;
 			}
 			job.partNow = job.parts.push({ id: ev.id, title: ev.title, at: ev.at }) - 1;
-			sayNow(job, { ...ev, e: 'req_now' });
+			sayNow(job, { at: ev.at, e: 'req_now', working: ev.unsaid ? [] : ev.working });
+			job.partUnsaid = ev.unsaid || undefined;
+			job.stageNow = ev.unsaid ? undefined : job.stageNow;
 			return true;
 		case 'req_state': {
 			const r = job.requirements.find(x => x.id === ev.id);
@@ -945,7 +968,7 @@ export function applyJobEvent(job: IJob, ev: JobEvent, inFull?: JobNews['inFull'
 			if (a && ev.e === 'checking') {
 				restNow(job);
 			}
-			return !!a && applyToAttempt(a, ev, inFull, { serves: servedNow(job), part: job.partNow });
+			return !!a && applyToAttempt(a, ev, inFull, { serves: servedNow(job), unsaid: job.partUnsaid, part: job.partNow });
 		}
 		default:
 			// a kind of a newer version, read from a log
@@ -982,6 +1005,7 @@ function sayNow(job: IJob, ev: EventOf<'req_now'>): boolean {
 function restNow(job: IJob): void {
 	const now = job.reqsNow;
 	job.stageNow = undefined;
+	job.partUnsaid = undefined;
 	Object.assign(now, { worked: union(now.worked, now.working), working: [], checking: [], checked: [] } satisfies IRequirementsNow);
 }
 
@@ -1137,14 +1161,14 @@ function applyToCases(s: IJobStep, ev: EventOf<'case' | 'case_before' | 'case_ou
 	return true;
 }
 
-function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'look_try' | 'got' | 'judge'>, inFull: JobNews['inFull'], { serves, part }: Pick<IJobAction, 'serves' | 'part'>): boolean {
+function applyToAttempt(a: IJobAttempt, ev: EventOf<'action' | 'report' | 'before' | 'not_back' | 'changed' | 'checking' | 'look_try' | 'got' | 'judge'>, inFull: JobNews['inFull'], { serves, unsaid, part }: Pick<IJobAction, 'serves' | 'unsaid' | 'part'>): boolean {
 	switch (ev.e) {
 		case 'action': {
 			const had = a.actions.find(x => x.no === ev.no);
 			if (had) {
 				Object.assign(had, { state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun });
 			} else {
-				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun, ...(serves ? { serves } : {}), ...(part !== undefined ? { part } : {}), at: ev.at });
+				a.actions.push({ no: ev.no, tool: ev.tool, on: ev.target, why: ev.why, ...(ev.said ? { said: ev.said } : {}), state: ev.state, ms: ev.ms, changed: ev.changed, notRun: ev.notRun, ...(serves ? { serves } : {}), ...(unsaid ? { unsaid } : {}), ...(part !== undefined ? { part } : {}), at: ev.at });
 			}
 			return true;
 		}

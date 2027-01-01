@@ -30,7 +30,7 @@ import { callWords, diffsText } from '../../common/orchestration/jobFacts.js';
 import { fallbackIntake } from '../../common/orchestration/jobGraph.js';
 import { AttemptStart, CaseResult, countedCases, currentAttempt, ICaseOutcome, IJobAttempt, IJobFile, IJobRequirement, IJobStep, IJobTask, isEnded, JobEnd, JobStore, ONE_AI, outcomeOf, SILENT, stepId, stepOf, taskOf, tokensOf } from '../../common/orchestration/jobModel.js';
 import { IJobSource } from '../../common/orchestration/jobPrompts.js';
-import { triedIn } from '../../common/orchestration/jobStages.js';
+import { hasUnsaid, triedIn } from '../../common/orchestration/jobStages.js';
 import { openPoints } from '../../common/orchestration/jobText.js';
 import { atOnce, commandsOf, inPlaces, placesOf, secondsFor } from '../../common/orchestration/atOnce.js';
 import { DISAGREE, faultIn, MAYBE_WRONG, NOT_SHOWN, SAYS_NOTHING, WAS_WRONG } from '../../common/orchestration/caseWords.js';
@@ -44,7 +44,7 @@ import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderW
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
-import { casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
+import { askPoints, casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
@@ -246,6 +246,8 @@ class OneAi {
 	private isListed = false;
 	/** What the one who works was told of the numbers of the points. */
 	private named: string | undefined;
+	/** UI-272: the parts it was asked for the points of: each once. */
+	private readonly askedParts = new Set<string>();
 	private look: ILook | undefined;
 	private looked = false;
 	/** Why nobody looked, or the look came to nothing. */
@@ -544,10 +546,10 @@ class OneAi {
 		}
 		this.askedOf = check?.check === this.askedOf ? undefined : this.askedOf;
 		this.listed.add(no);
+		const ask = this.beginPart(said.part, said.points);
 		if (this.isListed) {
-			this.worksOn(said.points);
+			this.worksOn(said.points, true);
 		}
-		this.beginPart(said.part);
 		store.add({ ...at, state: 'running' });
 		const started = Date.now();
 		const outcome = await worker.invokeTool(call, token, budget);
@@ -587,14 +589,14 @@ class OneAi {
 				this.toldNoCommands = true;
 				store.add({ e: 'note', text: NO_COMMANDS });
 			}
-			return { ...outcome, text: `${outcome.text}\n\n${GO_ON_WITHOUT}` };
+			return { ...outcome, text: [outcome.text, GO_ON_WITHOUT, ask].filter(t => t).join('\n\n') };
 		}
 		const gone = newlyGone(outcome.gone, this.toldGone);
 		if (gone.length) {
 			store.add({ e: 'note', text: host.mask(`Deleted while a command ran (${inOneLine([String(call.args.command ?? '')])}): ${someNames(gone)}. Git ignores that, so there is no copy to bring back.`) });
 		}
 		// (AI-83: only a word beside the result, nothing to stop for)
-		const beside = outcome.blocked || outcome.notRun ? [] : [again?.why === undefined ? again?.text : undefined, this.longChecks.soFar].filter(t => t);
+		const beside = [...(outcome.blocked || outcome.notRun ? [] : [again?.why === undefined ? again?.text : undefined, this.longChecks.soFar]), ask].filter(t => t);
 		return beside.length ? { ...outcome, told: [outcome.told, ...beside].filter(t => t).join('\n') } : outcome;
 	}
 
@@ -660,8 +662,8 @@ class OneAi {
 
 	/** What nobody has begun is known only when the calls say which points they are for. */
 	private workNow(): IWorkNow {
-		const { reqsNow: { working, worked } } = this.store.job;
-		const begun = new Set([...working, ...worked]);
+		const { job, job: { reqsNow: { working, worked } } } = this.store;
+		const begun = new Set(hasUnsaid(job) ? [] : [...working, ...worked]);
 		return { ms: Date.now() - this.beganAt, ...(begun.size ? { open: this.list.asked.filter(p => !begun.has(`R${p.n}`)).map(p => `${p.n} ${cutMiddle(inOneLine([p.point]), 60)}`) } : {}) };
 	}
 
@@ -689,16 +691,20 @@ class OneAi {
 		return this.named || undefined;
 	}
 
-	/** Its own word, and no verdict. A call that names no point is for the same ones as the call before it; one that names all of them says nothing of any. */
-	private worksOn(said: readonly number[]): void {
+	/**
+	 * Its own word, and no verdict. A call that names no point is for the same ones as the call before it in its part; one that names
+	 * all of them says nothing of any. `ofPart`: the AI says it with a call, and not the program.
+	 */
+	private worksOn(said: readonly number[], ofPart = false): void {
 		const { store, list: { points, asked } } = this;
 		const on = points.filter(p => said.includes(p.n));
 		if (!on.length) {
 			return;
 		}
 		const working = asked.length > 1 && asked.every(p => on.includes(p)) ? [] : on.map(p => `R${p.n}`);
-		if (!equals(working, store.job.reqsNow.working)) {
-			store.add({ e: 'req_now', working });
+		const { partUnsaid, reqsNow } = store.job;
+		if (partUnsaid || !equals(working, reqsNow.working)) {
+			store.add({ e: 'req_now', working, ...(partUnsaid && ofPart ? { part: true } : {}) });
 		}
 		const stage = working.length ? this.stages.get(on[0].n) : undefined;
 		if (stage && stage !== store.job.stageNow) {
@@ -706,13 +712,25 @@ class OneAi {
 		}
 	}
 
-	/** The part of the work that begins with this call, by its own word. The same name again is the same part. */
-	private beginPart(said: string | undefined): void {
-		const { store, store: { job: { parts, partNow } } } = this;
+	/**
+	 * The part of the work that begins with this call, by its own word. The same name again is the same part. UI-272: one that
+	 * names no points is not for those of the part before it. What is told beside the result of the call: the question for them.
+	 */
+	private beginPart(said: string | undefined, on: readonly number[]): string | undefined {
+		const { store, store: { job: { parts, partNow } }, list: { points } } = this;
 		const title = said && this.host.mask(said);
-		if (title && (partNow === undefined || parts[partNow].title !== title)) {
-			store.add({ e: 'part', id: `P${parts.length + 1}`, title });
+		if (!title || partNow !== undefined && parts[partNow].title === title) {
+			return undefined;
 		}
+		// (it can name them only when it has read their numbers)
+		const unsaid = !!this.named && !points.some(p => on.includes(p.n));
+		const isAsked = unsaid && !this.askedParts.has(title);
+		store.add({ e: 'part', id: `P${parts.length + 1}`, title, ...(unsaid ? { unsaid } : {}) });
+		if (!isAsked) {
+			return undefined;
+		}
+		this.askedParts.add(title);
+		return askPoints(title);
 	}
 
 	/** The look tries these cases now. */

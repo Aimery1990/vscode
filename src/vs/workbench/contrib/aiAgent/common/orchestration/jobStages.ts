@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { askedOf, isOwn } from './askedFor.js';
-import { CaseResult, countedCases, currentAttempt, IJob, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
+import { CaseResult, countedCases, currentAttempt, IJob, IJobAction, IJobAttempt, IJobCase, IJobRequirement, IJobStage, IJobStep, IJobTry, leafTasks, outcomeOf, planSteps } from './jobModel.js';
 import { failedAtLast, isNoFault } from './jobText.js';
 import { oneLine } from './textParts.js';
 
@@ -29,13 +29,14 @@ export function lookNow(job: IJob, live: boolean): 'all' | 'corrections' | undef
 }
 
 /**
- * unknown: nobody said anything about it. Before the check: `not_begun`: the AI named others, not this one; `working`: it
+ * unknown: nobody said anything about it. Before the check: `not_begun`: the AI named others, not this one; `not_said`: it did not
+ * name this one, but may have worked on it: it did something without a word what for, or is at a later stage (UI-272); `working`: it
  * works on it; `worked_on`: it did before. In the check: `checking`, and `tried`: that is over, and the result is not told yet.
  */
-export type Stands = 'unknown' | 'not_begun' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'failed' | 'dropped';
+export type Stands = 'unknown' | 'not_begun' | 'not_said' | 'working' | 'worked_on' | 'checking' | 'tried' | 'correcting' | 'met' | 'partly' | 'not_met' | 'partly_checked' | 'not_checked' | 'failed' | 'dropped';
 
 export const STANDS_LABELS: Readonly<Record<Stands, string>> = {
-	unknown: 'Not checked yet', not_begun: 'Not begun', working: 'Working on it', worked_on: 'Worked on, not checked yet', checking: 'Checking', tried: 'Tried, no result yet',
+	unknown: 'Not checked yet', not_begun: 'Not begun', not_said: 'Not named by the AI yet', working: 'Working on it', worked_on: 'Worked on, not checked yet', checking: 'Checking', tried: 'Tried, no result yet',
 	correcting: 'Being corrected', met: 'Met', partly: 'Partly met', not_met: 'Not met', partly_checked: 'Partly checked', not_checked: 'Not checked', failed: 'Failed', dropped: 'No longer wanted'
 };
 
@@ -74,31 +75,50 @@ export function requirementStands(job: IJob, r: IJobRequirement, live: boolean):
 	if (isWrong) {
 		return look ? 'worked_on' : 'correcting';
 	}
-	return working.includes(r.id) ? live ? 'working' : 'worked_on' : worked.includes(r.id) ? 'worked_on' : working.length + worked.length && mayBeAhead(job) ? 'not_begun' : 'unknown';
+	return working.includes(r.id) ? live ? 'working' : 'worked_on' : worked.includes(r.id) ? 'worked_on' : notNamed(job, r.stage);
 }
 
 const ORDER: readonly (readonly [Stands, string])[] = [
 	['failed', 'failed'], ['met', 'met'], ['partly', 'partly met'], ['not_met', 'not met'], ['correcting', 'being corrected'], ['checking', 'being checked'], ['tried', 'tried'],
-	['working', 'being worked on'], ['worked_on', 'worked on'], ['partly_checked', 'partly checked'], ['not_checked', 'not checked'], ['not_begun', 'not begun'], ['unknown', 'not checked yet']
+	['working', 'being worked on'], ['worked_on', 'worked on'], ['partly_checked', 'partly checked'], ['not_checked', 'not checked'], ['not_begun', 'not begun'], ['not_said', 'not named by the AI yet'], ['unknown', 'not checked yet']
 ];
 
 /** What it does now, or did in between, is for all of the requirements: it names some with each call, and none then (`req_now`). */
 const isForAll = (a: IJobAttempt | undefined, last?: true) => {
 	const from = a?.actions.findIndex(x => x.serves) ?? -1;
-	return from >= 0 && (last ? !a!.actions.at(-1)!.serves : a!.actions.slice(from).some(x => !x.serves));
+	const isAll = (x: IJobAction) => !x.serves && !x.unsaid;
+	return from >= 0 && (last ? isAll(a!.actions.at(-1)!) : a!.actions.slice(from).some(isAll));
 };
 
-/** What nobody named has not begun: only as long as the work goes on, and nothing was done for all of them. */
-function mayBeAhead(job: IJob): boolean {
+/** Something was done, and the AI did not say what for. */
+export const hasUnsaid = (job: IJob) => !!job.partUnsaid || !!oneStep(job)?.attempts.some(a => a.actions.some(x => x.unsaid));
+
+/**
+ * How a requirement of this stage stands that the AI did not name. It has not begun only as long as the work goes on, nothing
+ * was done for all of them or without a word what for, and no later stage has begun.
+ */
+function notNamed(job: IJob, stage: string | undefined): Stands {
 	const step = oneStep(job);
-	return !currentAttempt(step)?.report && !step?.attempts.some(a => isForAll(a));
+	if (currentAttempt(step)?.report || step?.attempts.some(a => isForAll(a))) {
+		return 'unknown';
+	}
+	if (hasUnsaid(job)) {
+		return 'not_said';
+	}
+	const named = [...job.reqsNow.working, ...job.reqsNow.worked];
+	const begun = new Set([...job.stagesBegun, ...job.requirements.filter(r => named.includes(r.id)).map(r => r.stage)]);
+	const at = job.stages.findIndex(s => s.id === stage);
+	return at >= 0 && job.stages.findLastIndex(s => begun.has(s.id)) > at ? 'not_said' : named.length || stage !== undefined && job.stagesBegun.length ? 'not_begun' : 'unknown';
 }
 
 /** All of them are worked on at once now, by the word of the AI. */
 export const worksOnAll = (job: IJob) => !job.end && !job.reqsNow.working.length && isForAll(currentAttempt(oneStep(job)), true);
 
-/** The stage the AI works on now. It named it with a requirement: what is for all requirements is for no stage. */
-export const stageAt = (job: IJob) => job.end || worksOnAll(job) ? undefined : job.stageNow;
+/** The stages the AI works on now, by their ids: those of all requirements it named. What is for all requirements is for no stage. */
+export function stagesAt(job: IJob): readonly (string | undefined)[] {
+	const { working } = job.reqsNow;
+	return job.end || worksOnAll(job) ? [] : working.length ? job.requirements.filter(r => working.includes(r.id)).map(r => r.stage) : [job.stageNow];
+}
 
 /** UI-260: what the program looks at besides is not counted with them, but said when it is not as it should be. */
 const OTHER_STANDS: readonly (readonly [readonly Stands[], string])[] = [
@@ -155,7 +175,7 @@ export function stagesOf(job: IJob, live = !job.end): readonly IStageNow[] {
 function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | undefined, live: boolean): Stands {
 	const has = (...states: readonly Stands[]) => each.some(s => states.includes(s));
 	const all = (...states: readonly Stands[]) => each.length > 0 && each.every(s => states.includes(s));
-	const isNamed = !!stage && stageAt(job) === stage.id && live;
+	const isNamed = !!stage && live && stagesAt(job).includes(stage.id);
 	const worst = live ? undefined : has('failed') ? 'failed' : has('not_checked') ? 'not_checked' : undefined;
 	return worst ? worst : has('correcting') ? 'correcting'
 		: has('checking') || has('tried') && !all('tried', 'met') ? 'checking'
@@ -166,8 +186,11 @@ function stageStands(job: IJob, each: readonly Stands[], stage: IJobStage | unde
 							: has('partly_checked') || has('not_checked') && has('met') ? 'partly_checked' : has('not_checked') ? 'not_checked'
 								: has('worked_on') || !!stage && job.stagesBegun.includes(stage.id) ? 'worked_on'
 									// (what nobody named belongs to all the work: nothing is said of it)
-									: has('not_begun') || !!stage && job.stagesBegun.length && mayBeAhead(job) ? 'not_begun' : 'unknown';
+									: has('not_said') ? 'not_said' : has('not_begun') ? 'not_begun' : stage ? notNamed(job, stage.id) : 'unknown';
 }
+
+/** Of a stage nobody knows whether it is the one that goes on: all of it is said, in the box on two lines. */
+const STAGE_NOT_SAID = 'The AI has not said if it began';
 
 /** `label`: not there while nobody can say how it stands. `count`: how many of its requirements that is true of; when it is all of them, only how many there are. */
 export function stageWords(s: IStageNow): { readonly label?: string; readonly count: string } {
@@ -181,7 +204,7 @@ export function stageWords(s: IStageNow): { readonly label?: string; readonly co
 		return others.length ? { label: first, count: others.join(', ') } : first ? { count: first } : { label: STANDS_LABELS[s.state], count: total };
 	}
 	return {
-		...(s.state !== 'unknown' ? { label: STANDS_LABELS[s.state] } : {}),
+		...(s.state !== 'unknown' ? { label: s.state === 'not_said' ? STAGE_NOT_SAID : STANDS_LABELS[s.state] } : {}),
 		count: isNow ? part(isNow, 'now') : n('met', 'partly', 'not_met', 'partly_checked', 'not_checked', 'correcting') ? part(n('met'), 'met') : n('tried') ? part(n('tried'), 'tried') : n('worked_on') ? part(n('worked_on'), 'worked on') : total
 	};
 }

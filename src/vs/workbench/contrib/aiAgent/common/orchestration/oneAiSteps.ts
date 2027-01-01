@@ -26,6 +26,8 @@ export interface IWorkStep {
 	readonly actions: readonly IJobAction[];
 	/** The requirements it was for. Empty: all of them, or none was named. */
 	readonly serves: readonly string[];
+	/** UI-272: the AI has not said for which requirements it is. */
+	readonly unsaid?: true;
 	/** over: something else came after it, or the work ended. It does not say that it was right. */
 	readonly state: 'running' | 'over' | 'stopped';
 	/** When its first action began (ms). */
@@ -64,7 +66,7 @@ export function stepsOfWork(job: IJob, live = !job.end): readonly IWorkStep[] {
 			steps.push({
 				no: steps.length + 1, title: titleOf(job, a, actions, serves, i === 0, from > 0 && !!a.told?.some(t => t.after === from) && a.actions[from - 1].part === actions[0].part), a, from, actions, serves,
 				state: !goesOn ? 'over' : live && a.n === newest?.n && !a.endedAt ? 'running' : 'stopped',
-				...timeOf(actions), ...ranAgain(actions)
+				...(!named.size && actions.some(x => x.unsaid) ? { unsaid: true } : {}), ...timeOf(actions), ...ranAgain(actions)
 			});
 			from += actions.length;
 		});

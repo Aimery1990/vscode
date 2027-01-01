@@ -33,7 +33,7 @@ suite('UI-246 the requirements in stages', () => {
 	test('before the check: only what the AI said it works on, and nothing is called finished', () => {
 		assert.deepStrictEqual(now(), ['The data (R1, R2): unknown', 'The page (R3): unknown', 'The help (R4): unknown']);
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }), ['working', 'not_begun', 'not_begun']);
-		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S3' }), ['worked_on', 'not_begun', 'working']);
+		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S3' }), ['worked_on', 'not_said', 'working']);
 		// (back to an earlier one)
 		assert.deepStrictEqual(states({ e: 'stage_now', id: 'S1' }, { e: 'stage_now', id: 'S2' }, { e: 'stage_now', id: 'S1' }), ['working', 'worked_on', 'not_begun']);
 		// (stopped: nobody works on anything)
@@ -69,7 +69,7 @@ suite('UI-246 the requirements in stages', () => {
 		assert.deepStrictEqual(seen, [
 			['unknown unknown unknown unknown', `${BEFORE}Working, Check: To come${LATER}`, 'working'],
 			['working not_begun not_begun not_begun', `${BEFORE}Working, Check: To come${LATER}`, 'working | R1 \u00b7 Stage 1 The data'],
-			['worked_on not_begun working working', `${BEFORE}Working, Check: To come${LATER}`, 'running a command | Stage 1 The data'],
+			['worked_on not_said working working', `${BEFORE}Working, Check: To come${LATER}`, 'running a command | Stage 2, Stage 3'],
 			['checking checking checking checking', `${BEFORE}Done, Check: Checking${LATER}`, 'checking all 4 requirements | Check'],
 			['tried checking worked_on worked_on', `${BEFORE}Done, Check: Checking R2${LATER}`, 'checking R2 | Check, 1 of 4 tried'],
 			['met correcting met met', `${BEFORE}Done, Check: Found 1 to correct, Corrections: Correcting, Check again: To come, Result: To come`, 'working | Corrections: R2'],
@@ -90,6 +90,32 @@ suite('UI-246 the requirements in stages', () => {
 			['1 worked on, 3 not checked yet', 'worked_on unknown unknown', 'all requirements'],
 			['1 being worked on, 1 worked on, 2 not checked yet', 'worked_on working unknown', 'Stage 2 The page']
 		]);
+	});
+
+	test('UI-272: a new part without its points is for none of those before it; nobody says that a stage has not begun until the AI says what it does', () => {
+		const action = (no: number): JobEventInput => ({ e: 'action', on, n: 1, no, tool: 'anyagent_edit_file', target: 'a.txt', state: 'ok' });
+		const part = (n: number, unsaid?: true): JobEventInput => ({ e: 'part', id: `P${n}`, title: `Part ${n}`, ...(unsaid ? { unsaid } : {}) });
+		// (as in the run of 2026-12-31: one look at the check, for R3 of stage 2; then the changes for stage 1, without a word)
+		const all = played(
+			[part(1), { e: 'req_now', working: ['R3'] }, { e: 'stage_now', id: 'S2' }, action(1)], [part(2, true), action(2)], [part(3, true), action(3)],
+			[{ e: 'req_now', working: ['R1', 'R2'], part: true }, { e: 'stage_now', id: 'S1' }, action(4)], [part(4), { e: 'req_now', working: ['R2', 'R3'] }, action(5)]
+		);
+		const seen = all.map(({ job, events }) => [stagesOf(job).map(s => s.state).join(' '), oneAiNow(job, events)!.place, stepsOfWork(job).map(w => w.unsaid ? '?' : w.serves.join('+')).join(' ')]);
+		assert.deepStrictEqual(seen, [
+			['not_said working not_begun', 'R3 \u00b7 Stage 2 The page', 'R3'],
+			['not_said worked_on not_said', 'requirement not named yet', 'R3 ?'],
+			['not_said worked_on not_said', 'requirement not named yet', 'R3 ? ?'],
+			// (what it says is true of the whole part, not of the one before it)
+			['working worked_on not_said', 'R1 and R2 \u00b7 Stage 1 The data', 'R3 ? R1+R2'],
+			['working working not_said', 'R2 and R3 \u00b7 Stage 1, Stage 2', 'R3 ? R1+R2 R2+R3']
+		]);
+		assert.deepStrictEqual(standsLine(all[1].job, true), '1 worked on, 3 not named by the AI yet');
+		// (the program says what it works on: that is not what it did before)
+		const [told] = played([part(1, true), action(1), { e: 'req_now', working: ['R1'] }, action(2)]);
+		assert.deepStrictEqual(told.job.tasks[0].steps[0].attempts[0].actions.map(x => [x.unsaid, x.serves]), [[true, undefined], [undefined, ['R1']]]);
+		// (all of them, said afterwards)
+		const [both] = played([part(1, true), action(1), { e: 'req_now', working: [], part: true }, action(2)]);
+		assert.deepStrictEqual(both.job.tasks[0].steps[0].attempts[0].actions.map(x => [x.unsaid, x.serves]), [[undefined, undefined], [undefined, undefined]]);
 	});
 
 	test('the commands of the look: under their cases, the one that runs in the line about now, and one that was cut off does not run', () => {

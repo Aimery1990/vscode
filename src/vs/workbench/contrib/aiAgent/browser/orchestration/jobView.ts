@@ -273,6 +273,8 @@ export const kindKey = (kind: 'requirements' | 'checks' | 'steps' | 'tasks') => 
 const OPENED_IN: Readonly<Record<string, RegExp>> = { [kindKey('requirements')]: /^(?:g:.* open|[fqw]:.*)$/, [kindKey('tasks')]: /^t:/ };
 /** The row of a requirement with what the AI did for it. In it are the steps (`f:R2:s5`) and their calls (`f:R2:<number>`). */
 const actionsKey = (requirement: string) => `f:${requirement}`;
+/** UI-272: no requirement has this id: what the AI did without a word what for. */
+const NO_REQUIREMENT = 'none';
 
 /** The call a row shows, in the steps or under a requirement. */
 export const callOfRow = (key: string) => Number(/^(?:c|f:[^:]+):(\d+)$/.exec(key)?.[1] ?? NaN);
@@ -1057,17 +1059,17 @@ export class JobView extends Disposable {
 		const stages = stagesOf(job, live);
 		const rows = this.requirementRows();
 		if (!live && job.requirements.length) {
-			return this.requirementsKind(() => [...(staged ? [this.graphArea()] : []), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]);
+			return this.requirementsKind(() => [...(staged ? [this.graphArea()] : []), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows)), ...this.notAssigned()]);
 		}
 		if (!stages.length && job.requirements.length > FEW_REQUIREMENTS) {
 			// (when it is all of them, the line says so)
 			// (which one it works on changes with every step: the line "Now" says it. What is wrong stays)
 			const now = job.requirements.filter(r => r.now === 'correcting' || ['partly', 'not_met'].includes(requirementStands(job, r, live)));
 			return group('requirements', 'job-tree.job-part.job-goes-on', [
-				this.requirementsKind(() => job.requirements.map(rows)), ...(!this.screen.isOpen(kindKey('requirements')) && now.length <= FEW_REQUIREMENTS ? now.map(rows) : [])
+				this.requirementsKind(() => [...job.requirements.map(rows), ...this.notAssigned()]), ...(!this.screen.isOpen(kindKey('requirements')) && now.length <= FEW_REQUIREMENTS ? now.map(rows) : [])
 			]);
 		}
-		return group('requirements', `job-tree.job-part${live ? '.job-goes-on' : ''}`, job.requirements.length ? [this.requirementsHead(), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows))]
+		return group('requirements', `job-tree.job-part${live ? '.job-goes-on' : ''}`, job.requirements.length ? [this.requirementsHead(), ...(stages.length ? stages.map(s => this.stageRow(s, rows)) : job.requirements.map(rows)), ...this.notAssigned()]
 			: live && isListing(job) ? [textPart('none', 'job-none', 'The list of what you asked for is being written.')] : []);
 	}
 
@@ -1089,6 +1091,21 @@ export class JobView extends Disposable {
 		return steps.length ? [
 			fold(s, { key, cls: 'job-done-for', sig: sigOf(words), row: () => [rowWords(['What the AI did for it'], words)], body: () => steps.map(w => workStepRow(s, w, key)) })
 		] : [];
+	}
+
+	/** UI-272: the steps of which the AI has not said for which requirement they are. While the run goes on the row is always there: nothing below it moves. */
+	private notAssigned(): IKeyedPart[] {
+		const s = this.screen;
+		const steps = stepsOfWork(s.job, s.live).filter(w => w.unsaid);
+		if (s.job.requirements.length < 2 || !oneStep(s.job) || !s.live && !steps.length) {
+			return [];
+		}
+		const key = actionsKey(NO_REQUIREMENT);
+		const words = steps.length ? [plural(steps.length, 'step'), plural(steps.reduce((n, w) => n + w.actions.length, 0), 'action')] : ['none'];
+		return [fold(s, {
+			key, cls: 'job-not-assigned', sig: sigOf(words), row: () => [rowWords(['Not assigned: the AI has not said for which requirement'], words)],
+			body: () => steps.length ? steps.map(w => workStepRow(s, w, key)) : [textPart('none', 'job-none', 'Nothing so far.')]
+		})];
 	}
 
 	/** As soon as something of it was tried, or the check goes on; before that its cases are among what the AI understood. */

@@ -41,6 +41,9 @@ export function pointsSaid(call: IAgentToolCall): { readonly call: IAgentToolCal
 	return { call: { ...call, args }, points: numbersIn(JSON.stringify(said ?? '')), ...(part ? { part } : {}) };
 }
 
+/** UI-272: once for each part that begins without its points, beside the result of its first call: nobody else knows what it is for. */
+export const askPoints = (part: string) => `AnyAgent note: you did not say for which points of the request the part "${part}" is. Say it in "${FOR_POINTS}" with your next call of this part, and with the first call of each new part. Make no call only to say it.`;
+
 /** "2.1" is a case of point 2. */
 const numbersIn = (text: string) => [...new Set((text.match(/\d+(?:\.\d+)?/g) ?? []).map(n => parseInt(n, 10)))];
 
