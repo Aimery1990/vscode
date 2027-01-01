@@ -78,7 +78,9 @@ export class ReaderChatHost extends Disposable {
 		// DEMOW-0159 (the chat understands the material): this card's chat knows the file the card shows now, so a
 		// question about it is answered from its text (the chip above the input names it).
 		this.materialProvider = options.material;
-		this.refreshMaterial();
+		// DEMOW-0159 card 6 (B): the card opens -> the material comes back with it; a later refreshMaterial() only follows
+		// the document (another page, another file) and never turns a material the user turned off back on.
+		this.refreshMaterial(true);
 		this._register(this.store);
 		// a right-click on a chat selection opens the Reader menu (Ask AI / Make note / Read aloud / Make ticket...
 		// plus Add to note). The chat widget attaches its own UI-177 menu (Copy, Make ticket...) to its messages
@@ -107,10 +109,13 @@ export class ReaderChatHost extends Disposable {
 	/**
 	 * DEMOW-0159 (the chat understands the material): the document of this card changed (another page, another file). The
 	 * material chip of the chat follows it, so the chip always names what the user is looking at now.
+	 * `reopen` (DEMOW-0159 card 6, B): true only when the card OPENS - then a material the user turned off comes back with
+	 * the card. A document move passes false, so pressing the chip's cross and then turning a page does not bring the
+	 * material back.
 	 */
-	refreshMaterial(): void {
+	refreshMaterial(reopen = false): void {
 		if (this.materialProvider) {
-			this.widget.setReaderMaterial(this.materialProvider());
+			this.widget.setReaderMaterial(this.materialProvider(), { reopen });
 		}
 	}
 

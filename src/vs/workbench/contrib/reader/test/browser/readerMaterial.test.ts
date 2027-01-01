@@ -6,7 +6,10 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 // the material of a Reader card is plain choice about text (browser/readerMaterial.ts): it knows no DOM and reads no
 // file, so a stand-in card and a stand-in PDF are enough to check what the chat is given
-import { MATERIAL_NO_TEXT, MATERIAL_READ_PAGES_MAX, makeReaderMaterialProvider, materialContextOf, materialFileOf, materialLabelOf, materialToolText, materialWindowOf, readPagesOf, splitIntoParts } from '../../browser/readerMaterial.js';
+import { MATERIAL_NO_TEXT, MATERIAL_PROTECTED_SENTENCE, MATERIAL_READ_PAGES_MAX, makeReaderMaterialProvider, materialContextOf, materialFileOf, materialLabelOf, materialToolText, materialWindowOf, readPagesOf, splitIntoParts } from '../../browser/readerMaterial.js';
+// the check the Reader card uses for a protected location is the one the program already has (its pure part), with the
+// workspace folder and the workspace code of the card (DEMOW-0159 card 6, A)
+import { EMPTY_PROTECTION_STATE, grantUntil, projectOfPath, protectedGrantFor, withGrant } from '../../../aiAgent/common/agentProtection.js';
 
 // Minimal tdd shell (the same one the notes suite uses): under a bare `node --test` only `describe` / `test` exist, so
 // the missing `suite` / hooks are filled in from there. A runner that already provides them keeps its own.
@@ -151,5 +154,79 @@ suite('UI-178 Reader material: what the chat of a Reader card is given (DEMOW-01
 
 	test('the label of a file with no name is empty (no chip is drawn then)', () => {
 		assert.strictEqual(materialLabelOf('', 'pdf', { page: 3 }), '');
+	});
+
+	test('a long file without pages sends the parts the screen shows, with the part before and after (DEMOW-0159 card 6, C)', () => {
+		// the file of the request: 200 paragraphs, the first 100 a few words, the last 100 several lines
+		const text = [
+			...Array.from({ length: 100 }, (_, i) => `Short line ${i + 1}.`),
+			...Array.from({ length: 100 }, (_, i) => `Paragraph ${i + 1} of the long half of this file: it holds several lines of words that explain one idea after another and give a small example of it.`)
+		].join('\n\n');
+		const units = splitIntoParts(text);
+		assert.ok(units.length > 1, 'the file is split into parts');
+		// what the screen shows: the parts whose rendered lines (one line plus the lines their words wrap into) fall in
+		// the band of the screen (a part of unequal length is not the middle of the file by its number alone)
+		const lines = units.map(u => 1 + u.length / 80);
+		const total = lines.reduce((n, l) => n + l, 0);
+		const viewTop = 0.55;
+		const viewBottom = 0.65;
+		const expected: number[] = [];
+		let offset = 0;
+		for (let i = 0; i < units.length; i++) {
+			if (offset + lines[i] > viewTop * total && offset < viewBottom * total) {
+				expected.push(i + 1);
+			}
+			offset += lines[i];
+		}
+		assert.ok(expected.length >= 1, 'the band of the screen holds parts of the file');
+		const context = materialContextOf({ units, noText: false }, 'long.md', 'markdown', { fileName: 'long.md', viewTop, viewBottom });
+		const shown = [...context.promptText.matchAll(/--- part (\d+) of \d+ ---/g)].map(m => Number(m[1]));
+		for (const n of expected) {
+			assert.ok(shown.includes(n), `the part ${n} is on the screen and goes to the model`);
+		}
+		assert.ok(shown.includes(expected[0] - 1) && shown.includes(expected[expected.length - 1] + 1), 'the part before and the part after the ones on the screen go too');
+		assert.ok(shown.length <= expected.length + 2, 'the rest of the file is not sent');
+	});
+
+	test('a file in a protected location sends its one sentence and no text of the file (DEMOW-0159 card 6, A)', async () => {
+		const bytes = new TextEncoder().encode('# b\n\nMARK-B-PROTECTED text of the file.\n');
+		const send = await makeReaderMaterialProvider({
+			position: () => ({ fileName: 'b.md', fraction: 0 }),
+			read: async () => bytes,
+			kindOf: () => 'markdown',
+			isProtected: async () => true
+		}).send();
+		assert.ok(send, 'the file is still named as the material of this question');
+		assert.strictEqual(send!.label, 'b.md');
+		assert.ok(send!.promptText.includes(MATERIAL_PROTECTED_SENTENCE));
+		assert.ok(!send!.promptText.includes('MARK-B-PROTECTED'), 'no text of the file goes to the model');
+		assert.strictEqual(send!.notice, MATERIAL_PROTECTED_SENTENCE, 'the user is told the same in one sentence');
+		assert.strictEqual(await send!.run({ action: 'search', term: 'MARK-B' }), MATERIAL_PROTECTED_SENTENCE, 'the reader_material tool reads nothing of it either');
+	});
+
+	test('a file the user allowed keeps its text and its tool (DEMOW-0159 card 6, A)', async () => {
+		const bytes = new TextEncoder().encode('# b\n\nMARK-B-ALLOWED text of the file.\n');
+		const send = await makeReaderMaterialProvider({
+			position: () => ({ fileName: 'b.md', fraction: 0 }),
+			read: async () => bytes,
+			kindOf: () => 'markdown',
+			isProtected: async () => false
+		}).send();
+		assert.ok(send && send.promptText.includes('MARK-B-ALLOWED'), 'an allowed file goes with its text as before');
+		assert.ok((await send!.run({ action: 'search', term: 'MARK-B' })).includes('part 1 of 1'));
+	});
+
+	test('the protected check of a Reader card carries its workspace, so a grant the user made is found (DEMOW-0159 card 6, A)', () => {
+		// the card asks the check the program already has with the workspace folder and the workspace code (the way the
+		// program's own runs ask it), so a grant of "a workspace" and a grant of "a project folder" both cover the file
+		const flavor = { windows: false, caseInsensitive: true, home: '/tmp' } as const;
+		const file = '/ws/Reader Card/RFW-0001/attachments/book.pdf';
+		const project = projectOfPath(file, ['/ws/Reader Card'], flavor);
+		assert.strictEqual(project, '/ws/Reader Card', 'the workspace folder is the project of the file');
+		const now = Date.now();
+		const state = withGrant(withGrant(EMPTY_PROTECTION_STATE, { id: 'a', type: 'protected', entry: 'e1', project: '', length: '15m', until: grantUntil('15m', now), at: now, level: 'read', workspace: 'RFW' }, flavor), { id: 'b', type: 'protected', entry: 'e2', project: '/ws/Reader Card', length: '15m', until: grantUntil('15m', now), at: now, level: 'read' }, flavor);
+		assert.ok(protectedGrantFor(state, 'e1', project, now, flavor, 'read', 'RFW'), 'a grant of a workspace is found with the workspace code');
+		assert.ok(protectedGrantFor(state, 'e2', project, now, flavor, 'read'), 'a grant of a project folder is found with the workspace folder');
+		assert.strictEqual(protectedGrantFor(EMPTY_PROTECTION_STATE, 'e1', project, now, flavor, 'read', 'RFW'), undefined, 'without a grant the file is still protected');
 	});
 });

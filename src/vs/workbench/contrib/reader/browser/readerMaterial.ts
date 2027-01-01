@@ -21,6 +21,9 @@ import { IReaderMaterialProvider, IReaderMaterialSend } from '../../centeredChat
 
 /** The one sentence said when a PDF holds only pictures: no text for the AI to read. */
 export const MATERIAL_NO_TEXT = 'This PDF has no text the AI can read.';
+/** DEMOW-0159 card 6 (A): the one sentence for a file in a protected location the user has not allowed: its text is
+ *  not sent with the question and the reader_material tool does not read it either. */
+export const MATERIAL_PROTECTED_SENTENCE = 'This file is in a protected location, so the AI did not read it.';
 /** A file at most this long goes to the model whole (no split into parts). */
 export const MATERIAL_WHOLE_CHARS = 3_000;
 /** A longer Markdown / text file is split into parts of about this many characters. */
@@ -31,6 +34,8 @@ export const MATERIAL_PAGE_MAX_CHARS = 4_000;
 export const MATERIAL_READ_PAGES_MAX = 4;
 /** The pages one `search` call names at most. */
 export const MATERIAL_SEARCH_HITS_MAX = 12;
+/** DEMOW-0159 card 6 (C): how many characters of a part fit one rendered line (for its share of the height). */
+const PART_CHARS_PER_LINE = 80;
 
 /** Where the document shows now: the page of a PDF, or how far down a Markdown / text file the reader is. */
 export interface IMaterialPosition {
@@ -39,6 +44,11 @@ export interface IMaterialPosition {
 	readonly page?: number;
 	/** How far down a file without pages the reader is (0 = the top, 1 = the end). */
 	readonly fraction?: number;
+	/** DEMOW-0159 card 6 (C): where the part on the screen starts and ends, as a fraction of the whole content
+	 *  (0 = the very top, 1 = the very end). Both given: the parts the screen shows go into the window with the
+	 *  part before and after; only `fraction`: the old middle-of-the-text choice. */
+	readonly viewTop?: number;
+	readonly viewBottom?: number;
 }
 
 /** The pages (a PDF) or the parts (Markdown / text) of one file, as plain text. */
@@ -169,7 +179,8 @@ export function materialContextOf(file: IMaterialFile, fileName: string, kind: s
  * file. For a Markdown / text file without `units` the fraction is read as a part index (the old behaviour); with
  * `units` the middle is the part that starts nearest to `fraction` of the whole text, because the parts of a long file
  * have unequal lengths (they end at sentence, line or word boundaries) and a part count would put the window off the
- * place being read (DEMOW-0164).
+ * place being read (DEMOW-0164). With `viewTop` / `viewBottom` (DEMOW-0159 card 6, C) the window holds every part the
+ * screen shows plus the part before and the part after, so the parts being read are in what the model gets.
  */
 export function materialWindowOf(total: number, kind: string, pos: IMaterialPosition, units?: readonly string[]): number[] {
 	if (total <= 0) {
@@ -177,6 +188,9 @@ export function materialWindowOf(total: number, kind: string, pos: IMaterialPosi
 	}
 	if (total === 1) {
 		return [0];
+	}
+	if (kind !== 'pdf' && units && units.length === total && typeof pos.viewTop === 'number' && typeof pos.viewBottom === 'number') {
+		return visiblePartsWindow(units, pos.viewTop, pos.viewBottom);
 	}
 	const middle = kind === 'pdf'
 		? Math.min(total, Math.max(1, Math.round(pos.page ?? 1))) - 1
@@ -186,6 +200,41 @@ export function materialWindowOf(total: number, kind: string, pos: IMaterialPosi
 	const out: number[] = [];
 	for (const i of [middle - 1, middle, middle + 1]) {
 		if (i >= 0 && i < total && !out.includes(i)) {
+			out.push(i);
+		}
+	}
+	return out;
+}
+
+/**
+ * DEMOW-0159 card 6 (C): the parts of a long file the screen shows, with the part before and the part after. A part
+ * holds at least one rendered line plus the lines its words wrap into, so its place in the rendered text is its length
+ * in characters over the characters of one line; the parts the screen covers are those whose lines overlap the part of
+ * the rendered text the screen shows. A part with no text still holds a line of its own.
+ */
+function visiblePartsWindow(units: readonly string[], viewTop: number, viewBottom: number): number[] {
+	const clamp = (v: number) => Math.min(1, Math.max(0, v));
+	const lines = units.map(u => 1 + (u || '').length / PART_CHARS_PER_LINE);
+	const totalLines = lines.reduce((n, l) => n + l, 0);
+	if (totalLines <= 0) {
+		return [0];
+	}
+	const from = clamp(Math.min(viewTop, viewBottom)) * totalLines;
+	const to = clamp(Math.max(viewTop, viewBottom)) * totalLines;
+	const inside: number[] = [];
+	let offset = 0;
+	for (let i = 0; i < units.length; i++) {
+		if (offset + lines[i] > from && offset < to) {
+			inside.push(i);
+		}
+		offset += lines[i];
+	}
+	if (!inside.length) {
+		return [Math.min(units.length - 1, Math.round(((clamp(viewTop) + clamp(viewBottom)) / 2) * (units.length - 1)))];
+	}
+	const out: number[] = [];
+	for (const i of [inside[0] - 1, ...inside, inside[inside.length - 1] + 1]) {
+		if (i >= 0 && i < units.length && !out.includes(i)) {
 			out.push(i);
 		}
 	}
@@ -281,6 +330,10 @@ export interface IReaderMaterialCard {
 	kindOf(fileName: string): string;
 	/** Opens a PDF from its bytes; the card passes `openPdfDocument`. */
 	pdf?: MaterialPdfLoader;
+	/** DEMOW-0159 card 6 (A): true when the file is in a protected location and the user has not allowed it; its text
+	 *  is then not sent with the question and the reader_material tool does not read it either. The card answers this
+	 *  with the protected-location check the program already has (IAgentPermissionsService.protectedHit). */
+	isProtected?(fileName: string): Promise<boolean>;
 }
 
 /** Builds the provider a Reader card gives its chat (kept one per card: the file it reads is read once per file). */
@@ -306,6 +359,19 @@ export function makeReaderMaterialProvider(card: IReaderMaterialCard): IReaderMa
 			return materialLabelOf((pos.fileName ?? '').trim(), card.kindOf((pos.fileName ?? '').trim()), pos);
 		},
 		send: async (): Promise<IReaderMaterialSend | undefined> => {
+			// DEMOW-0159 card 6 (A): a file in a protected location the user has not allowed keeps its text out of the
+			// question and out of the reader_material tool; the answer says the one plain sentence. The file is not even
+			// read for this: only its name goes in.
+			const pos = card.position();
+			const name = (pos.fileName ?? '').trim();
+			if (name && await card.isProtected?.(name)) {
+				return {
+					label: materialLabelOf(name, card.kindOf(name), pos),
+					promptText: `Material: ${name}\n\n${MATERIAL_PROTECTED_SENTENCE}`,
+					notice: MATERIAL_PROTECTED_SENTENCE,
+					run: async () => MATERIAL_PROTECTED_SENTENCE
+				};
+			}
 			const now = await load();
 			if (!now) {
 				return undefined;

@@ -2871,11 +2871,13 @@ export class CenteredChatWidget extends Disposable {
 	 * DEMOW-0159 (the chat understands the material): a Reader card hands its chat what it shows (readerChatHost.ts calls
 	 * this when the card opens and when the reader moves to another page or file). Every question of this chat then carries
 	 * that material; the chip above the input names it. Pressing the chip's cross turns it off (`readerMaterialOn`), and a
-	 * card that opens again turns it back on. A chat that gets no provider keeps its old look and content.
+	 * card that opens again turns it back on (`options.reopen`, DEMOW-0159 card 6, B: a page turn, a zoom, another file or
+	 * a new note do NOT turn it back on - only the card opening does). A chat that gets no provider keeps its old look
+	 * and content.
 	 */
-	public setReaderMaterial(provider: IReaderMaterialProvider | undefined): void {
+	public setReaderMaterial(provider: IReaderMaterialProvider | undefined, options?: { readonly reopen?: boolean }): void {
 		this.readerMaterial = provider;
-		if (provider) {
+		if (provider && options?.reopen !== false) {
 			this.readerMaterialOn = true; // opening the ticket again brings the material back
 		}
 		this.renderFocusChips();

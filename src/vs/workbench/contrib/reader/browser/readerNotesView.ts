@@ -149,6 +149,10 @@ export class ReaderNotesView extends Disposable {
 	private userScrolled = false;
 	/** DEMOW-0159 (A): the place the list stands at now (a scroll the view made itself or the user's own). */
 	private chosenTop: number | undefined;
+	/** DEMOW-0159 card 6 (D): true when the card that just arrived is a NOTE the user made. A note of the user is put
+	 *  into view even after the user scrolled the list; a re-draw, a page turn or another note keeps the place the
+	 *  user chose (see scrollFreshIntoView / keepFreshInView). */
+	private freshUserNote = false;
 	/** DEMOW-0159 (item 2): the cards the user opened (a click on the card is the only thing that changes it); a
 	 *  render rebuilds the cards and puts the open state back on them. Shared by the views of one card. */
 	private readonly openCards: Set<string>;
@@ -375,7 +379,10 @@ export class ReaderNotesView extends Disposable {
 		if (!this.freshTarget) {
 			this.freshKey = undefined;
 		}
-		if (this.userScrolled) {
+		// DEMOW-0159 card 6 (D): the card that just arrived is a note the user made -> it is put into view even when the
+		// user had scrolled the list before; a voice card or a re-draw keeps the place the user chose.
+		this.freshUserNote = this.freshTarget?.getAttribute('data-reader-card-kind') === 'note';
+		if (this.userScrolled && !this.freshUserNote) {
 			// DEMOW-0159 (A): the user moved the list: it stands where the user left it, also when it is drawn again
 			this.setTop(this.chosenTop ?? 0);
 		} else if (!this.notesRead) {
@@ -390,7 +397,7 @@ export class ReaderNotesView extends Disposable {
 		// DEMOW-0159 (item 1): while the list shows the card that just arrived, it is put fully in view when it is
 		// not (a re-draw rebuilds the cards, so the scroll of the render before is gone with them) and the watch of
 		// keepFreshInView keeps it there while its content grows (the watch is re-armed on every render that shows it).
-		if (this.freshTarget && !this.userScrolled) {
+		if (this.freshTarget && (!this.userScrolled || this.freshUserNote)) {
 			this.scrollFreshIntoView();
 			this.keepFreshInView();
 		}
@@ -412,7 +419,7 @@ export class ReaderNotesView extends Disposable {
 	 */
 	private scrollFreshIntoView(): void {
 		const target = this.freshTarget;
-		if (this.disposed || this.userScrolled || !target || !target.isConnected) {
+		if (this.disposed || !target || !target.isConnected || (this.userScrolled && !this.freshUserNote)) {
 			return; // nothing arrived, the render is gone, or the user moved the list where it stays (DEMOW-0159 A)
 		}
 		const list = this.listHost;
@@ -446,7 +453,7 @@ export class ReaderNotesView extends Disposable {
 		this.freshStill = 0; // ticks in a row that moved nothing (the card stopped growing)
 		const tick = () => {
 			this.freshWatch = undefined;
-			if (this.disposed || this.userScrolled) {
+			if (this.disposed || (this.userScrolled && !this.freshUserNote)) {
 				return; // the card is gone, or the user moved the list: the watch ends and the list stays where it stands
 			}
 			const target = this.freshTarget;
@@ -511,7 +518,7 @@ export class ReaderNotesView extends Disposable {
 			// DEMOW-0159 (A): the body filled in, the list grew; the card that just arrived stays fully in view and the
 			// list stands where the render chose it — and when the user has scrolled the list, it stays where the user put it
 			this.scrollFreshIntoView();
-			if (this.pendingTop !== undefined && !this.userScrolled) {
+			if (this.pendingTop !== undefined && (!this.userScrolled || this.freshUserNote)) {
 				this.setTop(this.pendingTop);
 			}
 		})();

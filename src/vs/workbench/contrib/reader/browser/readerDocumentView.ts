@@ -280,8 +280,17 @@ export class ReaderDocumentView extends Disposable {
 			return { fileName, page: this.pdfPage };
 		}
 		const box = this.content;
-		const span = (box?.scrollHeight ?? 0) - (box?.clientHeight ?? 0);
-		return { fileName, fraction: span > 0 ? Math.min(1, Math.max(0, (box?.scrollTop ?? 0) / span)) : 0 };
+		const total = box?.scrollHeight ?? 0;
+		const shown = box?.clientHeight ?? 0;
+		const top = box?.scrollTop ?? 0;
+		const span = total - shown;
+		const fraction = span > 0 ? Math.min(1, Math.max(0, top / span)) : 0;
+		if (total <= 0) {
+			return { fileName, fraction };
+		}
+		// DEMOW-0159 card 6 (C): the band of the rendered text the screen shows now (0 = the very top of the file,
+		// 1 = its very end), so the chat can send the parts being read and not only the middle of the file
+		return { fileName, fraction, viewTop: top / total, viewBottom: (top + shown) / total };
 	}
 
 	private openText(text: string): void {

@@ -20,6 +20,8 @@ import { IEditorService } from '../../../../workbench/services/editor/common/edi
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+// DEMOW-0159 card 6 (A): the protected-location check the program already has (Settings > Workspace Permissions)
+import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
@@ -165,6 +167,9 @@ export class ReaderWidget extends Disposable {
 	/** DEMOW-0159 (the scroll-to-top fix): the time of the last wheel / touch / key step of the user, so a scroll
 	 *  event right after one is known to be the user's own and is never pulled back. */
 	private lastUserScrollAt = 0;
+	/** DEMOW-0159 card 6 (A): the code of this ticket's workspace, read once for the protected-location check (undefined
+	 *  until it is known, and undefined when the card has no workspace root to read it from). */
+	private readerWorkspaceCode: string | undefined;
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -281,7 +286,10 @@ export class ReaderWidget extends Disposable {
 				position: () => this.documentView.materialPosition(),
 				read: async name => (await options.fileService.readFile(URI.joinPath(options.ticketFolder, 'attachments', name))).value.buffer,
 				kindOf: readerKindForFileName,
-				pdf: openPdfDocument
+				pdf: openPdfDocument,
+				// DEMOW-0159 card 6 (A): a file in a protected location the user has not allowed sends no text with the
+				// question and its reader_material tool reads nothing of it (the one plain sentence is said instead)
+				isProtected: name => this.isFileProtected(name)
 			}),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
@@ -617,6 +625,28 @@ export class ReaderWidget extends Disposable {
 		// DEMOW-0159 (the chat understands the material): the document shows the new file now, so the material chip of
 		// the card's chat names it (updateValue above ran before the file was open and still named the old one)
 		this.chatHostWidget.refreshMaterial();
+	}
+
+	/**
+	 * DEMOW-0159 card 6 (A): true when a file of this ticket is in a protected location the user has not allowed. The check
+	 * is the one the program already has (`IAgentPermissionsService.protectedHit`, the Settings > Workspace Permissions
+	 * entries and the built-in locations): a grant of the user on that location makes it not protected, so a file the user
+	 * allowed goes with the question as before. A card without the service treats the file as not protected.
+	 * The call carries this workspace the same way the program's own runs do, so the user's grants are found: the workspace
+	 * folder as the allowed folder (a grant of "a project folder" then covers the file when its project holds it) and the
+	 * workspace code (a grant of "a workspace" covers it). Without them the project of a path is unknown and neither a
+	 * workspace nor a project grant of the user would match.
+	 */
+	private async isFileProtected(name: string): Promise<boolean> {
+		try {
+			const service = this.options.instantiationService.invokeFunction(accessor => accessor.get(IAgentPermissionsService));
+			const root = this.options.workspaceRoot ?? this.options.ticketFolder;
+			this.readerWorkspaceCode ??= await this.options.workspacesExplorerService.resolveWorkspaceCode(root);
+			const hit = await service.protectedHit(URI.joinPath(this.options.ticketFolder, 'attachments', name).fsPath, [root.fsPath], 'reader', undefined, 'read', this.readerWorkspaceCode);
+			return !!hit;
+		} catch {
+			return false;
+		}
 	}
 
 	/** The right-click menu of a selection (Ask AI / Make note / Read aloud / Make ticket...). */
