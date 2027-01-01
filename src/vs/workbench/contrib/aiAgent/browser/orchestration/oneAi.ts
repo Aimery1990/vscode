@@ -45,7 +45,7 @@ import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ow
 import { SaidNow } from '../../common/orchestration/saidNow.js';
 import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { askPoints, casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
-import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notCounted, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -954,6 +954,7 @@ class OneAi {
 			}
 		});
 		const evidence = new Map<string, IEvidence>();
+		const logged = new Set<string>();
 		/** AI-107: the command it tries now, for one that may hang. */
 		const silent = new SilentTry<IAgentToolOutcome>();
 		const orSilent = (r: SilentOr<IAgentToolOutcome>): IAgentToolOutcome => r.silent ? { text: mayHangText(r.silent) } : r.result;
@@ -1215,6 +1216,16 @@ class OneAi {
 					// (without commands nothing can come out: that is said once, of the whole work)
 					const all = [...read.right.keys()].flatMap(id => compared.get(id)?.doubt ?? []);
 					doubts = all.filter(d => commands || d.other !== undefined);
+					// AI-132: a verdict that does not count, and why, for whoever has to find out later (the run log only)
+					const refused = !commands ? [] : [
+						...findings.filter(f => !f.evidence).map(f => ({ id: f.id, is: 'wrong', shown: f.shown, why: f.noProof ?? shownFor(f.id, f.shown, false) })),
+						...[...shownBy].map(([id, why]) => ({ id, is: 'right', shown: read.shown?.get(id), why })),
+						...doubts.map(d => ({ id: d.id, is: 'right', shown: read.shown?.get(d.id), why: d.other === undefined ? 'whoever compared did not see the case in this line' : `whoever compared reads something else in it: ${d.other}` }))
+					].flatMap(({ why, ...v }) => typeof why === 'string' ? [notCounted({ ...v, why })] : []).filter(l => !logged.has(l));
+					if (refused.length) {
+						refused.forEach(l => logged.add(l));
+						screen.onEvent({ kind: 'notice', text: host.mask(`These verdicts of the check do not count:\n${refused.join('\n')}`) }, place);
+					}
 					this.onlyRead = open ? this.onlyRead : !commands && (doubts.length < all.length || read.notTried.length > 0);
 					if (part !== undefined && !t.isCancellationRequested) {
 						return part;
@@ -2056,9 +2067,12 @@ class OneAi {
 			}
 		}
 		this.checks([]);
+		// AI-132: what the first look could not check is tried once more with them, each once, and what that does not show either stays as it was
+		const unchecked = new Map(verdict.notTried.filter(x => !this.isOut.has(x.id) && !verdict.right.has(x.id) && !findings.some(f => f.id === x.id)).map(x => [x.id, x.why]));
 		const second = isChanged ? await this.lookOnceMore([
 			...tried.filter(t => t.is !== 'right').map(({ finding: { id, what, seen, proof, evidence }, output, shown, why }) => ({ id, was: what || seen, command: proof ?? evidence?.call.what, prints: output ?? shown, says: why })),
-			...[...again].filter(([, now]) => now.is !== 'right').map(([id, now]) => ({ id, command: evidence.get(id)!.call.what, prints: now.evidence?.call.text, says: now.why }))
+			...[...again].filter(([, now]) => now.is !== 'right').map(([id, now]) => ({ id, command: evidence.get(id)!.call.what, prints: now.evidence?.call.text, says: now.why })),
+			...[...unchecked].map(([id, why]) => ({ id, says: why, isUnchecked: true }))
 		], text, token) : undefined;
 		for (const t of tried.filter(t => t.is !== 'right')) {
 			const now = second?.get(t.finding.id);
@@ -2069,8 +2083,14 @@ class OneAi {
 		for (const id of again.keys()) {
 			again.set(id, second?.get(id) ?? again.get(id)!);
 		}
+		for (const id of unchecked.keys()) {
+			const now = second?.get(id);
+			if (now && now.is !== 'open') {
+				again.set(id, now);
+			}
+		}
 		if (isChanged && !token.isCancellationRequested) {
-			tried.push(...thought.map(finding => ({ finding, is: 'open' as const, isThought: true })));
+			tried.push(...thought.filter(f => !again.has(f.id)).map(finding => ({ finding, is: 'open' as const, isThought: true })));
 		}
 		const unsure = tried.filter(t => t.is !== 'right' && !t.isSure);
 		const said = unsure.length && (isChanged || text !== before) ? await this.stillWrong(unsure, list, token) : undefined;
@@ -2104,6 +2124,8 @@ class OneAi {
 		const isUnclear = (id: string) => tried.some(t => t.finding.id === id && (t.is === 'open' || t.is === 'wrong' && !t.now));
 		const left = await this.whatIsLeft(stillThere.filter(f => !older.has(f.id) && !isUnclear(f.id)), list, token);
 		let broken = 0;
+		/** What is wrong of what the first look could not check. */
+		let found = 0;
 		for (const id of list.ids().filter(id => !this.isOut.has(id))) {
 			const [other, small] = [older.get(id), left.get(id)];
 			if (other || small) {
@@ -2135,8 +2157,10 @@ class OneAi {
 			const seen = verdict.right.get(id);
 			const [now, by] = [again.get(id), evidence.get(id)];
 			if (now) {
-				broken += now.is === 'wrong' ? 1 : 0;
-				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `The first check passed this. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
+				const isNew = unchecked.has(id);
+				found += now.is === 'wrong' && isNew ? 1 : 0;
+				broken += now.is === 'wrong' && !isNew ? 1 : 0;
+				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `${isNew ? 'The first check could not try this' : 'The first check passed this'}. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
 			} else if (wrong.length) {
 				this.got(id, 'fail', what(wrong), shown(wrong));
 			} else if (open.length) {
@@ -2156,7 +2180,8 @@ class OneAi {
 		const [wrong, open] = ['wrong', 'open'].map(is => tried.filter(t => t.is === is && !older.has(t.finding.id) && !left.has(t.finding.id)).length);
 		const all = `The ${findings.length === 1 ? 'thing that was wrong' : `${findings.length} things that were wrong`}`;
 		const lost = broken ? `. ${broken} ${broken === 1 ? 'case that was right before the corrections is' : 'cases that were right before the corrections are'} wrong now` : '';
-		this.judge('continue', wrong || broken ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost);
+		const more = found ? `. ${found} ${found === 1 ? 'case' : 'cases'} that could not be checked before ${found === 1 ? 'is' : 'are'} wrong` : '';
+		this.judge('continue', wrong || broken || found ? 'partial' : 'progress', (wrong ? `${wrong} of the ${findings.length} things that were wrong ${wrong === 1 ? 'is' : 'are'} still open. The user is told` : open ? `${all}: nobody could try ${open === findings.length ? 'whether it is right now' : `${open} of them again`}. The user is told` : `${all} ${findings.length === 1 ? 'is' : 'are'} put right`) + lost + more);
 	}
 
 	/**
