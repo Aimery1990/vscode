@@ -120,6 +120,8 @@ export const HOLD_REQUESTS = `async (page, allowed) => {
 		}
 	};
 	const w = page.__anyagentHold = { waiting: [], dropped: [], allowed, off: false, drop: false, boxAt: 0, isBox: false, at: Date.now() };
+	// (the page that is open stays when it is the address of a page that is not loaded)
+	w.no = route => route.abort(route.request().isNavigationRequest() ? 'aborted' : 'blockedbyclient').catch(() => { });
 	w.route = async route => {
 		const go = () => route.continue().catch(() => { });
 		try {
@@ -134,24 +136,24 @@ export const HOLD_REQUESTS = `async (page, allowed) => {
 			if (!risk || w.allowed.includes(risk)) { return go(); }
 			const r = { route, risk, method, host: at.host, path: at.path };
 			// (sent just before the message box opened; what comes later comes after its answer and waits)
-			if (w.drop || Date.now() - w.boxAt < 300) { w.dropped.push(r); return route.abort('blockedbyclient').catch(() => { }); }
+			if (w.drop || Date.now() - w.boxAt < 300) { w.dropped.push(r); return w.no(route); }
 			// (after a message box that AnyAgent did not answer: the user did)
 			if (w.isBox) { w.isBox = false; w.isOfUser = true; w.at = Date.now(); }
 			w.waiting.push(r);
-		} catch { return route.abort('blockedbyclient').catch(() => { }); }
+		} catch { return w.no(route); }
 	};
 	// while a message box is open nothing can be asked about the page: what waits then is not sent
 	w.box = () => {
 		w.boxAt = Date.now(); w.isBox = true;
 		const out = w.waiting.splice(0);
 		w.dropped.push(...out);
-		out.forEach(r => r.route.abort('blockedbyclient').catch(() => { }));
+		out.forEach(r => w.no(r.route));
 	};
 	w.end = async send => {
 		if (page.__anyagentHold === w) { page.__anyagentHold = undefined; }
 		w.off = true;
 		page.off('dialog', w.box);
-		await Promise.all(w.waiting.splice(0).map(r => (send ? r.route.continue() : r.route.abort('blockedbyclient')).catch(() => { })));
+		await Promise.all(w.waiting.splice(0).map(r => send ? r.route.continue().catch(() => { }) : w.no(r.route)));
 		await page.unroute('**/*', w.route).catch(() => { });
 	};
 	page.on('dialog', w.box);
@@ -180,7 +182,7 @@ export const WAITING_REQUESTS = `async (page, allowed) => {
 }`;
 
 /** (page): what waits is not sent, nor what comes until the step is over. */
-export const DROP_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.drop = true; w.waiting.splice(0).forEach(r => r.route.abort('blockedbyclient').catch(() => { })); } }`;
+export const DROP_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.drop = true; w.waiting.splice(0).forEach(r => w.no(r.route)); } }`;
 
 /** (page): the user works on the page now: what comes from now on is the user's. */
 export const FREE_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.off = true; } }`;

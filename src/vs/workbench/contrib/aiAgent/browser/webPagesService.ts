@@ -319,6 +319,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				await this.follow(call.key, work, before);
 				return this.answer(call, work, before, await this.playwright.getSummary(sessionOf(call.key), before));
 			}
+			work.kinds = new Set(); // (an order allowed before is not allowed again: loading its page again sends it again)
 			return ['back', 'forward', 'reload'].includes(where) ? this.act(call, work, id, STEPS.go, where) : failed('"where" must be back, forward, reload or tab_before.');
 		}
 		if (name === WEB_DIALOG_TOOL) {
@@ -532,7 +533,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		await this.noteSecrets(call.key, work, id);
 		const run = () => this.playwright.invokeFunction(sessionOf(call.key), id, script, args);
-		const { result: r, notSent } = script === STEPS.open || script === STEPS.go ? { result: await this.stoppable(call.token, run()), notSent: undefined } : await this.holding(call, work, id, run);
+		const { result: r, notSent } = script === STEPS.open ? { result: await this.stoppable(call.token, run()), notSent: undefined } : await this.holding(call, work, id, run);
 		const now = this.pageOf(work);
 		if (now && now !== id) {
 			await this.follow(call.key, work, now);
@@ -552,7 +553,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	 * Does a step while the page's requests that order, pay, send, publish or delete wait. However it ends (Stop, a closed
 	 * tab, no answer, an error), nothing keeps waiting: what was not allowed is not sent.
 	 */
-	private async holding<T extends { summary: string }>(call: IWebCall, work: IWork, id: string, step: () => Promise<T>): Promise<{ result: T; notSent?: IWebRun }> {
+	private async holding<T extends { summary: string; error?: string }>(call: IWebCall, work: IWork, id: string, step: () => Promise<T>): Promise<{ result: T; notSent?: IWebRun }> {
 		const session = sessionOf(call.key);
 		if (work.holds !== id) {
 			await this.endHold(call.key, work);
@@ -594,7 +595,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			if (asked && this.pageOf(work) === id) {
 				// (the page as it is after the answer)
 				await this.stoppable(call.token, this.playwright.invokeFunctionRaw(session, id, SETTLE).catch(() => undefined));
-				return { result: { ...result, summary: await this.stoppable(call.token, this.playwright.getSummary(session, id)) }, notSent };
+				// (what was allowed is done, also when the answer took longer than the step waits)
+				return { result: { ...result, error: notSent ? result.error : undefined, summary: await this.stoppable(call.token, this.playwright.getSummary(session, id)) }, notSent };
 			}
 			return { result, notSent };
 		} finally {
