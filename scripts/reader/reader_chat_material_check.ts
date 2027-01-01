@@ -44,6 +44,14 @@ const theme = process.argv.includes('light') ? 'light' : 'dark';
 const CODE = process.env.RDR_CODE || 'RCM';
 const resultsDir = process.env.RDR_CM_RESULTS || path.join(HERE, '..', '..', 'results', 'reader_review', 'chat-material');
 fs.mkdirSync(resultsDir, { recursive: true });
+// This folder holds ONE run of this check: what an earlier run of it left behind (its screenshots, its facts.json, its
+// console log) is removed first, so a screenshot beside `facts.json` always belongs to the run that wrote it and a run
+// never looks like it failed where it did not. Only files of this check are touched.
+for (const name of fs.readdirSync(resultsDir)) {
+	if (/^cm-.*\.(png|log)$/.test(name) || name === 'facts.json' || name === 'console.log') {
+		fs.rmSync(path.join(resultsDir, name), { force: true });
+	}
+}
 
 const src = fs.realpathSync(fs.mkdtempSync('/tmp/rdr-chat-material-'));
 const WS = makeSyntheticWorkspace(src, 'Reader Chat Material', CODE, 'Reader Chat Material');
@@ -333,16 +341,50 @@ try {
 			await form.locator('input[placeholder*="deepseek"]').fill(fake.baseUrl);
 			return 'filled';
 		});
+		const CRED = 'RCM material key'; // the title typed into the form above: the name of the key in the list
 		await step('save', async () => { await page.locator('.aas-form-actions button:has-text("Save Credential")').first().click({ timeout: 8000 }); await sleep(2500); return 'saved'; });
+		// The key is verified with the "Refresh" button of its own card: that asks the endpoint for its models, so the
+		// models of the key are known. Without it the key has no models at all and the Speech Model list holds only
+		// "Not set" (which is what made the pick below time out before).
+		let saved = null;
+		await step('refreshCredential', async () => {
+			const card = page.locator(`.aas-provider-card[data-credential="${CRED}"]`).first();
+			await card.waitFor({ state: 'visible', timeout: 20000 });
+			await card.locator('button', { hasText: /^Refresh$/ }).first().click({ timeout: 8000 });
+			const t0 = Date.now();
+			while (Date.now() - t0 < 25000) {
+				const text = await card.innerText().catch(() => '');
+				if (/gpt-4o-mini/.test(text)) {
+					saved = { listed: true, connected: /Connected/.test(text), endpoint: /Endpoint: (\S+)/.exec(text)?.[1] ?? null };
+					return JSON.stringify(saved);
+				}
+				await sleep(700);
+			}
+			return 'the card shows no model of the key after Refresh';
+		});
+		// The Speech Model of this key: its list holds every model of the keys of the user, so the tts-1 of the fake
+		// service can be picked here. The pick and what the list held are kept, so the step says what it really did.
+		let speech = null;
 		await step('speechPicker', async () => {
 			const picker = page.locator('select.aas-speech-model-select').first();
-			if (!(await picker.count())) { return 'no picker'; }
-			await picker.selectOption({ label: 'tts-1' }).catch(async () => { await picker.selectOption('tts-1'); });
-			await sleep(800); return 'picked';
+			await picker.waitFor({ state: 'visible', timeout: 20000 });
+			const options = await picker.evaluate(sel => [...(sel as HTMLSelectElement).options].map(o => ({ value: o.value, label: o.label || (o.textContent ?? '').trim() })));
+			const pick = options.find(o => /tts-1/.test(`${o.label} ${o.value}`));
+			if (!pick) { return `no tts-1 in the list; the options were: ${JSON.stringify(options.map(o => o.label)).slice(0, 300)}`; }
+			await picker.selectOption({ label: pick.label });
+			await sleep(1500); // the dialog draws itself anew after a pick
+			const value = await page.locator('select.aas-speech-model-select').first().evaluate(sel => (sel as HTMLSelectElement).value).catch(() => '');
+			speech = { picked: pick.label, value: value.slice(0, 200), options: options.map(o => o.label) };
+			return JSON.stringify({ picked: speech.picked, value: speech.value });
 		});
 		await step('closeDialog', async () => { await page.locator('.aas-close').first().click({ timeout: 8000 }); await sleep(800); return 'closed'; });
 		await h.shot('cm-0-models');
-		return { endpoint: fake.baseUrl, log };
+		const modelsSeen = fake.asked.filter(a => a.kind === 'models').map(a => a.url);
+		const errors = log.filter(l => l.includes('ERROR'));
+		// right: the key is saved and listed with its endpoint, the app really asked the fake service for its models, a
+		// speech model is picked, and no step of the setup ran into an error
+		const right = !!saved?.listed && !!saved?.endpoint?.includes('127.0.0.1') && modelsSeen.length > 0 && !!speech && errors.length === 0;
+		return { right, endpoint: fake.baseUrl, credential: saved, speech, modelsSeen, errors, log };
 	});
 
 	// --- A: a new note and a new voice card, then a scroll of the user stays where it is ------------------------
@@ -558,10 +600,28 @@ try {
 		await sleep(9000); // the side panel answers with a plan, an answer and a check, so it takes a while
 		const mine = fake.chats().slice(before).filter(c => (c.said ?? '').includes('A question in the side panel.'));
 		await h.shot('cm-7-side-panel');
+		// The LOOK of the panel of the far right is measured too, so "it looks as it did" is read, not assumed: the panel
+		// has its own input, its own Send button and its own answer bubble, no material chip of a Reader card, and the bar
+		// keeps its own width. A panel without a Reader material shows no material chip and no material box.
+		const lookSide = await page.evaluate(() => {
+			const bar = document.querySelector('.auxiliarybar');
+			const seen = el => !!el && (el as HTMLElement).offsetParent !== null;
+			const buttons = bar ? [...new Set([...bar.querySelectorAll('button')].filter(seen).map(b => (b.getAttribute('aria-label') || b.getAttribute('title') || (b.textContent ?? '').trim()).trim()).filter(Boolean))] : [];
+			return {
+				barWidth: bar ? Math.round(bar.getBoundingClientRect().width) : null,
+				inputVisible: seen(bar?.querySelector('.centered-chat-popup-input')),
+				sendVisible: seen(bar?.querySelector('.centered-chat-popup-send-btn')),
+				answerVisible: seen(bar?.querySelector('.centered-chat-msg-ai')),
+				materialChips: bar ? bar.querySelectorAll('.agent-central-material-chip').length : 0,
+				materialBox: bar ? bar.querySelectorAll('.agent-central-material-chips').length : 0,
+				buttons: buttons.slice(0, 24)
+			};
+		});
 		const mat = materialCalls({ all: mine });
 		const allSys = mine.map(c => c.system ?? '').join('\n');
-		const right = mine.length > 0 && mat.length === 0 && !allSys.includes('MARK-BOOK-PAGE-') && !allSys.includes('MARK-B-TEXT') && !mine.some(c => (c.tools ?? []).includes('reader_material'));
-		return { right, route, ...diag, calls: mine.length, materialCalls: mat.length, noMaterialText: !allSys.includes('MARK-BOOK-PAGE-') && !allSys.includes('MARK-B-TEXT'), tools: [...new Set(mine.flatMap(c => c.tools ?? []))].slice(0, 10), allCalls: callsOf({ all: mine }), answered: await page.evaluate(() => { const el = document.querySelector('.auxiliarybar .centered-chat-msg-ai'); return el?.textContent?.trim().slice(0, 200) ?? null; }) };
+		const right = mine.length > 0 && mat.length === 0 && !allSys.includes('MARK-BOOK-PAGE-') && !allSys.includes('MARK-B-TEXT') && !mine.some(c => (c.tools ?? []).includes('reader_material'))
+			&& lookSide.inputVisible && lookSide.sendVisible && lookSide.answerVisible && lookSide.materialChips === 0 && lookSide.materialBox === 0 && (lookSide.barWidth ?? 0) > 0;
+		return { right, route, ...diag, lookSide, calls: mine.length, materialCalls: mat.length, noMaterialText: !allSys.includes('MARK-BOOK-PAGE-') && !allSys.includes('MARK-B-TEXT'), tools: [...new Set(mine.flatMap(c => c.tools ?? []))].slice(0, 10), allCalls: callsOf({ all: mine }), answered: await page.evaluate(() => { const el = document.querySelector('.auxiliarybar .centered-chat-msg-ai'); return el?.textContent?.trim().slice(0, 200) ?? null; }) };
 	});
 
 	// --- the old behaviour still holds: a selection with Ask AI carries the words and the source -------------
