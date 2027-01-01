@@ -1,11 +1,12 @@
 /*---------------------------------------------------------------------------------------------
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
-// DEMOW-0149: the check of the note detail text of the Reader card, in the REAL app.
-// It measures how much of the note body is visible, whether the "Open note" button can be seen without
-// scrolling, whether a selection in the body opens the Reader menu (and one Esc closes it), whether the
-// note list can be reached back, and what the card looks like with no, one and three recordings.
-// Every step is recorded in facts.json and screenshotted; the screenshots are read by hand afterwards.
+// DEMOW-0149 (DEMOW-0159 Notes cards): the check of the note text of the Reader card, in the REAL app.
+// The right column is the Notes card column above the Agent Central chat: it measures how much of an EXPANDED
+// card is visible (a card expands in place, there is no note detail page any more), whether a selection in a
+// card opens the Reader menu (and one Esc closes it), whether its Source button goes back to the source, and
+// what the card looks like with no, one and three voice cards. Every step is recorded in facts.json and
+// screenshotted; the screenshots are read by hand afterwards.
 //
 //   ANYAG_DESKTOP=/Users/aimery/repos/any_agent_wt/one/reader \
 //     node scripts/reader/reader_0149_note_text_check.mjs [dark|light]
@@ -257,18 +258,20 @@ try {
 		if (!point) { throw new Error('no text node in the document'); }
 		return point;
 	};
-	// A REAL mouse selection of the words of the note body that is open (a drag with the REAL mouse, so the window's
-	// selection holds the words the right-click menu acts on); the detail is scrolled into the window first.
+	// A REAL mouse selection of the words of an EXPANDED note card (DEMOW-0159: a card expands in place, there is no
+	// note detail page any more); the card is scrolled into the window first.
 	const selectInNoteBody = async () => {
-		await page.evaluate(() => document.querySelector('.reader-notes-detail')?.scrollIntoView({ block: 'center' }));
+		await page.locator('.reader-note-card').first().click({ timeout: 8000 }).catch(() => undefined); // expand the first card
+		await sleep(600);
+		await page.evaluate(() => document.querySelector('.reader-note-card-open')?.scrollIntoView({ block: 'center' }));
 		await sleep(400);
 		const box = await page.evaluate(() => {
-			const e = document.querySelector('.reader-note-detail-body p, .reader-note-detail-body');
+			const e = document.querySelector('.reader-note-card-open .reader-note-card-body');
 			if (!e) { return null; }
 			const r = e.getBoundingClientRect();
 			return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
 		});
-		if (!box) { throw new Error('no text in the note body'); }
+		if (!box) { throw new Error('no text in an expanded note card'); }
 		const x0 = box.x + Math.max(4, Math.round(box.w * 0.08)), y0 = box.y + Math.min(24, Math.max(6, Math.round(box.h * 0.2)));
 		await page.mouse.move(x0, y0);
 		await page.mouse.down();
@@ -277,7 +280,7 @@ try {
 		await page.mouse.up();
 		await sleep(400);
 		const text = await page.evaluate(() => { const s = getSelection(); return s && !s.isCollapsed ? s.toString().slice(0, 40) : null; });
-		if (text === null) { throw new Error('no selection in the note body'); }
+		if (text === null) { throw new Error('no selection in the note card'); }
 		return { text, x: x0, y: y0 };
 	};
 	/** The whole layout of the card, in pixels: what the card and its boxes measure now. */
@@ -286,27 +289,29 @@ try {
 		if (!card) { return null; }
 		const box = e => { if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom), right: Math.round(r.right), scrollH: e.scrollHeight, clientH: e.clientHeight }; };
 		const q = s => card.querySelector(s);
-		const detail = q('.reader-notes-detail');
-		const lines = detail ? [...detail.querySelectorAll('.reader-note-detail-body p, .reader-note-detail-body li, .reader-note-detail-body h1, .reader-note-detail-body h2, .reader-note-detail-body h3, .reader-note-detail-body blockquote')] : [];
+		// DEMOW-0159 (Notes cards): ONE column of small cards; the voice cards are cards in it
+		const list = q('.reader-notes-list');
+		const openCard = list ? [...list.querySelectorAll('.reader-note-card')].find(c => c.classList.contains('reader-note-card-open')) ?? null : null;
+		const openBody = openCard ? openCard.querySelector('.reader-note-card-body') : null;
+		const lines = openBody ? [...openBody.querySelectorAll('p, li, h1, h2, h3, blockquote')] : [];
 		const chatMessages = card.querySelector('.centered-chat-popup-messages');
 		const doc = q('.reader-left');
 		return {
 			card: box(card), stacked: card.classList.contains('reader-stacked'),
 			left: doc ? box(doc) : null, right: box(q('.reader-right')),
 			toolbar: box(q('.reader-toolbar')),
-			audioHost: q('.reader-audio-host') ? { ...box(q('.reader-audio-host')), hidden: q('.reader-audio-host').offsetParent === null, clips: [...q('.reader-audio-host').querySelectorAll('.reader-audio-clip')].length, playButtons: [...q('.reader-audio-host').querySelectorAll('button.reader-audio-play')].length } : null,
 			notesHost: box(q('.reader-notes-host')),
 			notesBody: box(card.querySelector('.reader-notes-body')),
-			list: q('.reader-notes-list') ? { ...box(q('.reader-notes-list')), rows: q('.reader-notes-list').querySelectorAll('.reader-note-row').length } : null,
-			detail: detail ? {
-				...box(detail), shown: detail.offsetParent !== null,
-				scrollHeight: detail.scrollHeight, clientHeight: detail.clientHeight, canScroll: detail.scrollHeight > detail.clientHeight + 1,
-				body: box(q('.reader-note-detail-body')), bodyScrollHeight: q('.reader-note-detail-body')?.scrollHeight ?? null,
-				bodyScrolls: !!q('.reader-note-detail-body') && q('.reader-note-detail-body').scrollHeight > q('.reader-note-detail-body').clientHeight + 1,
-				head: box(q('.reader-note-detail-head')), buttons: box(q('.reader-note-detail-buttons')), back: box(q('.reader-note-back')),
-				openButton: box(q('.reader-note-open')), gotoButton: box(q('.reader-note-goto')), titleText: q('.reader-note-detail-title')?.textContent ?? null,
+			list: list ? { ...box(list), cards: [...list.querySelectorAll('.reader-note-card')].length, voiceCards: [...list.querySelectorAll('.reader-audio-clip')].length, playButtons: [...list.querySelectorAll('button.reader-audio-play')].length, hidden: false } : null,
+			openCard: openCard ? {
+				...box(openCard), shown: true,
+				scrollHeight: openCard.scrollHeight, clientHeight: openCard.clientHeight, canScroll: openCard.scrollHeight > openCard.clientHeight + 1,
+				body: box(openBody), bodyScrollHeight: openBody?.scrollHeight ?? null,
+				bodyScrolls: !!openBody && openBody.scrollHeight > openBody.clientHeight + 1,
+				sourceButton: box(openCard.querySelector('.reader-note-card-source')), myNotesTitle: box(openCard.querySelector('.reader-note-card-mynotes-title')),
+				titleText: openCard.querySelector('.reader-note-card-title')?.textContent ?? null,
 				bodyTextLines: lines.length, bodyLineHeight: lines[0] ? Number(getComputedStyle(lines[0]).lineHeight.replace('px', '')) : null,
-				bodyFontPx: q('.reader-note-detail-body') ? Number(getComputedStyle(q('.reader-note-detail-body')).fontSize.replace('px', '')) : null
+				bodyFontPx: openBody ? Number(getComputedStyle(openBody).fontSize.replace('px', '')) : null
 			} : null,
 			chatHost: box(q('.reader-chat-host')),
 			chatMessages: chatMessages ? { ...box(chatMessages), scrollHeight: chatMessages.scrollHeight, minH: getComputedStyle(chatMessages).minHeight } : null,
@@ -319,30 +324,31 @@ try {
 			viewport: { w: innerWidth, h: innerHeight }
 		};
 	});
-	/** The pixels of the note body that are inside the note box AND inside the card (what the user can read). */
+	/** The pixels of an expanded card that are inside the notes column AND inside the card (what the user can read). */
 	const visibleBody = async () => page.evaluate(() => {
 		const card = document.querySelector('.reader-widget');
-		const detail = card?.querySelector('.reader-notes-detail');
-		const body = detail?.querySelector('.reader-note-detail-body');
+		const list = card?.querySelector('.reader-notes-list');
+		const open = list?.querySelector('.reader-note-card-open') ?? null;
+		const body = open?.querySelector('.reader-note-card-body');
 		if (!body) { return null; }
 		const clip = (a, b) => a && b ? { top: Math.max(a.top, b.top), bottom: Math.min(a.bottom, b.bottom), left: Math.max(a.left, b.left), right: Math.min(a.right, b.right) } : null;
 		const cardRect = card.getBoundingClientRect();
-		const dRect = detail.getBoundingClientRect();
+		const dRect = list.getBoundingClientRect();
 		const box = e => e.getBoundingClientRect();
-		// every text line of the body (a paragraph, a list item or a heading), cut at the boxes it is inside
+		// every text line of the card body (a paragraph, a list item or a heading), cut at the boxes it is inside
 		const lineRects = [...body.querySelectorAll('p, li, blockquote, h1, h2, h3')].map(e => box(e));
-		const visibleLines = clipRect => { let px = 0; for (const r of lineRects) { const c = clip(r, clipRect); if (c) { px += Math.max(0, c.bottom - c.top); } } return Math.round(px); };
-		const open = detail.querySelector('.reader-note-open');
-		const oRect = open ? open.getBoundingClientRect() : null;
-		const oClip = oRect ? clip(oRect, cardRect) : null;
-		const oDetail = oRect ? clip(oRect, dRect) : null;
+		const visibleLines = clipRect => { let px = 0; for (const r of (lineRects.length ? lineRects : [body.getBoundingClientRect()])) { const c = clip(r, clipRect); if (c) { px += Math.max(0, c.bottom - c.top); } } return Math.round(px); };
+		const source = open.querySelector('.reader-note-card-source');
+		const sRect = source ? source.getBoundingClientRect() : null;
+		const sClip = sRect ? clip(sRect, cardRect) : null;
+		const sCard = sRect ? clip(sRect, dRect) : null;
 		const lineHeight = Number(getComputedStyle(body).lineHeight.replace('px', '')) || 18;
 		return {
-			bodyPx: Math.round(box(body).height), bodyScrollPx: body.scrollHeight, detailPx: Math.round(dRect.height), detailScrollPx: detail.scrollHeight,
+			bodyPx: Math.round(box(body).height), bodyScrollPx: body.scrollHeight, detailPx: Math.round(dRect.height), detailScrollPx: list.scrollHeight,
 			visibleBodyPx: visibleLines(dRect), visibleBodyInCardPx: visibleLines(cardRect), cardPx: Math.round(cardRect.height),
 			visibleBodyLines: visibleLines(dRect) / lineHeight, lineHeightPx: lineHeight,
-			openVisibleInCard: !!oClip && oClip.bottom - oClip.top >= Math.min(18, (oRect?.height ?? 18)), openVisibleInDetail: !!oDetail && oDetail.bottom - oDetail.top >= Math.min(18, (oRect?.height ?? 18)),
-			openBox: oRect ? { y: Math.round(oRect.y), h: Math.round(oRect.height), bottom: Math.round(oRect.bottom) } : null,
+			sourceVisibleInCard: !!sClip && sClip.bottom - sClip.top >= Math.min(18, (sRect?.height ?? 18)), sourceVisibleInList: !!sCard && sCard.bottom - sCard.top >= Math.min(18, (sRect?.height ?? 18)),
+			sourceBox: sRect ? { y: Math.round(sRect.y), h: Math.round(sRect.height), bottom: Math.round(sRect.bottom) } : null,
 			bodyText: (body.textContent || '').slice(0, 80)
 		};
 	});
@@ -378,36 +384,38 @@ try {
 		}
 		const withRecording = await layout();
 		await h.shot(`0149-${id}-card`);
-		// the note row: clicked again while the app is still busy and the click does not land (a real user clicks again);
-		// a row under an open detail (a note is already open on this card) is reached with "Back to list" first
+		// the card: clicked again while the app is still busy and the click does not land (a real user clicks again);
+		// a second click on an already expanded card folds it again (DEMOW-0159: no detail page, no Back to list)
 		for (let i = 0; i < 4; i++) {
-			const open = await page.locator('.reader-note-detail-body').first().isVisible().catch(() => false);
-			if (open) { await realClick('.reader-note-back'); await sleep(600); }
-			await realClick('.reader-note-row');
-			if (await page.locator('.reader-note-detail-body').first().isVisible().catch(() => false)) { break; }
+			const open = await page.locator('.reader-note-card-open').first().isVisible().catch(() => false);
+			if (open) { await realClick('.reader-note-card-open'); await sleep(600); }
+			await realClick('.reader-note-card');
+			if (await page.locator('.reader-note-card-open').first().isVisible().catch(() => false)) { break; }
 			await sleep(1500);
 		}
 		await h.shot(`0149-${id}-detail`).catch(() => undefined);
 		const l = await layout();
 		const visible = await visibleBody();
-		// a REAL mouse wheel inside the note detail: a longer body is read by scrolling
-		const box = await page.evaluate(() => { const e = document.querySelector('.reader-notes-detail'); const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; });
+		// a REAL mouse wheel inside the notes column: a longer card is read by scrolling the column
+		const box = await page.evaluate(() => { const e = document.querySelector('.reader-notes-list'); const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; });
 		await page.mouse.move(box.x, box.y);
 		for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, 200); await sleep(150); }
 		await sleep(400);
 		const scrolled = await page.evaluate(() => {
-			const e = document.querySelector('.reader-notes-detail'); const b = e.querySelector('.reader-note-detail-body');
+			const e = document.querySelector('.reader-notes-list');
+			const b = e.querySelector('.reader-note-card-open .reader-note-card-body');
+			if (!e || !b) { return null; }
 			const er = e.getBoundingClientRect();
-			const last = [...b.querySelectorAll('p')].pop();
-			const lr = last ? last.getBoundingClientRect() : null;
-			return { detailScrollTop: Math.round(e.scrollTop), bodyScrollTop: Math.round(b.scrollTop), bodyScrollHeight: b.scrollHeight, bodyClientHeight: b.clientHeight, lastLineVisiblePx: lr ? Math.max(0, Math.round(Math.min(lr.bottom, er.bottom) - Math.max(lr.top, er.top))) : null, lastLineText: last ? last.textContent.slice(0, 40) : null };
+			const last = b;
+			const lr = last.getBoundingClientRect();
+			return { detailScrollTop: Math.round(e.scrollTop), bodyScrollTop: Math.round(b.scrollTop), bodyScrollHeight: b.scrollHeight, bodyClientHeight: b.clientHeight, lastLineVisiblePx: lr ? Math.max(0, Math.round(Math.min(lr.bottom, er.bottom) - Math.max(lr.top, er.top))) : null, lastLineText: last.textContent.slice(0, 40) };
 		});
 		await h.shot(`0149-${id}-note-scrolled`);
 		const point = await selectInNoteBody();
-		// the right-click point is the middle of the note detail (the selection is put into the window's selection by
-		// selectInNoteBody; the detail is scrolled into the window first so the click always lands inside it)
-		const clicked = await page.evaluate(() => { const e = document.querySelector('.reader-notes-detail'); if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; });
-		if (!clicked) { throw new Error('no note detail to right-click'); }
+		// the right-click point is the middle of the notes column (the selection is put into the window's selection by
+		// selectInNoteBody; the expanded card is scrolled into the window first so the click always lands in it)
+		const clicked = await page.evaluate(() => { const e = document.querySelector('.reader-notes-list'); if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; });
+		if (!clicked) { throw new Error('no notes column to right-click'); }
 		// the right-click is tried again while the app is still busy and the menu does not open (a real user clicks again)
 		for (let i = 0; i < 4; i++) {
 			await page.mouse.click(clicked.x, clicked.y, { button: 'right' }); await sleep(900);
@@ -420,7 +428,7 @@ try {
 		await h.shot(`0149-${id}-note-open`);
 		await page.keyboard.press('Escape'); await sleep(600);
 		const afterEsc = await menuItems();
-		return { opened, docMenu, clips: withRecording?.audioHost, layout: l, detail: l?.detail, visible, selected: point.text, menuItems: menu, afterOneEsc: afterEsc, scrolled, noteMadeByHand: false };
+		return { opened, docMenu, cards: withRecording?.list, layout: l, detail: l?.openCard, visible, selected: point.text, menuItems: menu, afterOneEsc: afterEsc, scrolled, noteMadeByHand: false };
 	};
 
 	await h.openWorkspacesView();
@@ -445,37 +453,38 @@ try {
 	// --- 3. a speech model, so a Read aloud makes a real clip row ---
 	await rec('setSpeechModel', async () => pickSpeechModel());
 
-	// --- 4. three recordings: the note detail over them, the menu, Open note, back to the list ---
+		// --- 4. three readings: the notes column with its voice cards, a card expanded, its text selected, another card
+	//         expanded in place (DEMOW-0159: the Source button of a card goes back to the source, no Open note button) ---
 	await rec('threeRecordingsAndNotes', async () => {
-		await cardWithNote(`${CODE}-0001`, { readAloud: true }); // one more reading: three rows, three notes
-		const r = await cardWithNote(`${CODE}-0001`, { readAloud: true }); // and one more: the card keeps its rows
-		// the note body can be SELECTED with a REAL mouse drag (the words of the body are selectable)
-		const dragBox = await page.evaluate(() => { const e = document.querySelector('.reader-note-detail-body p, .reader-note-detail-body'); if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; });
+		await cardWithNote(`${CODE}-0001`, { readAloud: true }); // one more reading: a voice card per reading
+		const r = await cardWithNote(`${CODE}-0001`, { readAloud: true }); // and one more: the card keeps its cards
+		// the card text can be SELECTED with a REAL mouse drag (the words of a card are selectable)
+		const dragBox = await page.evaluate(() => { const e = document.querySelector('.reader-note-card-open .reader-note-card-body'); if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; });
 		if (dragBox) { await page.mouse.move(dragBox.x + 4, dragBox.y + 6); await page.mouse.down(); await page.mouse.move(dragBox.x + Math.min(160, dragBox.w - 10), dragBox.y + 6, { steps: 8 }); await page.mouse.up(); await sleep(400); }
-		const dragSelected = await page.evaluate(() => { const s = getSelection(); return { text: s ? s.toString().slice(0, 60) : '', inBody: !!(s && s.anchorNode && document.querySelector('.reader-note-detail-body')?.contains(s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement)) }; });
+		const dragSelected = await page.evaluate(() => { const s = getSelection(); return { text: s ? s.toString().slice(0, 60) : '', inBody: !!(s && s.anchorNode && document.querySelector('.reader-note-card-open .reader-note-card-body')?.contains(s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement)) }; });
 		await h.shot('0149-4-note-body-selected');
-		// "Open note" really opens the note's own ticket page: a REAL mouse click on it
-		await realClick('.reader-note-open');
+		// the Source button of a card: a REAL mouse click on it (no expand or fold of the card, DEMOW-0159 item 5)
+		const sourceBefore = await page.evaluate(() => ({ expanded: !!document.querySelector('.reader-note-card-open'), tip: document.querySelector('.reader-note-card .reader-note-card-source')?.getAttribute('title') ?? null }));
+		await realClick('.reader-note-card .reader-note-card-source');
 		const tabs = await page.locator('.tabs-container .tab').allInnerTexts();
 		await h.shot('0149-5-open-note-tab');
-		// back to the list (the card's tab again), "Back to list", then another note from the list
+		const sourceAfter = await page.evaluate(() => ({ expanded: !!document.querySelector('.reader-note-card-open'), cards: document.querySelectorAll('.reader-notes-list .reader-note-card').length, file: document.querySelector('.reader-widget .reader-file-select')?.value ?? null }));
+		// the card column stays: another card of the same ticket is expanded in place
 		await openCardAndWait(`${CODE}-0001`);
-		const beforeBack = await page.evaluate(() => ({ shown: !!document.querySelector('.reader-notes-detail') && document.querySelector('.reader-notes-detail').offsetParent !== null, rows: document.querySelectorAll('.reader-note-row').length }));
-		const rows = await page.locator('.reader-note-row').count();
-		const titles = await page.locator('.reader-note-row .reader-note-row-title').allInnerTexts();
-		const pick = Math.min(1, Math.max(0, rows - 1)); // another note than the one open before
-		// the note row: the click is tried again while the app is still busy and the detail does not open; a row under an
-		// open detail is reached with "Back to list" first (the detail covers the list, so the click never lands)
+		const beforeBack = await page.evaluate(() => ({ expanded: !!document.querySelector('.reader-notes-list .reader-note-card-open'), cards: document.querySelectorAll('.reader-notes-list .reader-note-card').length }));
+		const cards = await page.locator('.reader-notes-list .reader-note-card').count();
+		const titles = await page.locator('.reader-notes-list .reader-note-card .reader-note-card-title').allInnerTexts();
+		const pick = Math.min(1, Math.max(0, cards - 1)); // another card than the one expanded before
 		for (let i = 0; i < 5; i++) {
-			const open = await page.locator('.reader-note-detail-body').first().isVisible().catch(() => false);
-			console.log(`DIAG row loop ${i}: open=${open} widgets=${await page.locator('.reader-widget').count()} details=${await page.locator('.reader-notes-detail').count()} rows=${rows} pick=${pick}`);
-			if (open) { await realClick('.reader-note-back'); await sleep(600); }
-			await realClick('.reader-note-row', pick); await sleep(800);
-			const t = await page.evaluate(() => document.querySelector('.reader-note-detail-title')?.textContent ?? null);
+			const open = await page.locator('.reader-note-card-open').first().isVisible().catch(() => false);
+			console.log(`DIAG card loop ${i}: open=${open} widgets=${await page.locator('.reader-widget').count()} cards=${cards} pick=${pick}`);
+			if (open) { await realClick('.reader-note-card-open'); await sleep(600); } // fold it again
+			await realClick('.reader-notes-list .reader-note-card', pick); await sleep(800);
+			const t = await page.evaluate(() => document.querySelector('.reader-note-card-open .reader-note-card-title')?.textContent ?? null);
 			if (t === titles[pick]) { break; }
 			await sleep(1500);
 		}
-		const afterBack = await page.evaluate(() => ({ shown: !!document.querySelector('.reader-notes-detail') && document.querySelector('.reader-notes-detail').offsetParent !== null, rows: document.querySelectorAll('.reader-note-row').length }));
+		const afterBack = await page.evaluate(() => ({ expanded: !!document.querySelector('.reader-notes-list .reader-note-card-open'), cards: document.querySelectorAll('.reader-notes-list .reader-note-card').length }));
 		const backVisible = await visibleBody();
 		const backLayout = await layout();
 		// the note body can be RIGHT-CLICKED with a selection: the four Reader items, and one Esc closes the menu
@@ -491,22 +500,22 @@ try {
 		await page.keyboard.press('Escape'); await sleep(600);
 		const afterEsc = await menuItems();
 		await h.shot('0149-6-back-to-list-and-another-note');
-		return { dragSelected, tabsAfterOpen: tabs, beforeBack, afterBack, titles, rowPicked: pick, backVisible, backDetailTitle: backLayout?.detail?.titleText, clips: r.clips, notes: childrenOf(h, `${CODE}-0001`), menuItems: menu, afterOneEsc: afterEsc, selected: point.text };
+		return { dragSelected, sourceBefore, sourceAfter, tabsAfterOpen: tabs, beforeBack, afterBack, titles, cardPicked: pick, backVisible, backDetailTitle: backLayout?.openCard?.titleText, cards: r.cards, notes: childrenOf(h, `${CODE}-0001`), menuItems: menu, afterOneEsc: afterEsc, selected: point.text };
 	});
 
-	// --- 5. the note detail with ONE recording ---
+	// --- 5. an expanded card with ONE voice card ---
 	await rec('noteDetailWithOneRecording', async () => {
 		const r = await cardWithNote(`${CODE}-0002`, { readAloud: true });
-		return { clips: r.clips, visible: r.visible, detail: r.detail, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc, scrolled: r.scrolled };
+		return { cards: r.cards, visible: r.visible, detail: r.detail, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc, scrolled: r.scrolled };
 	});
 
-	// --- 6. the note detail with NO recording at all ---
+	// --- 6. an expanded card with NO voice card at all ---
 	await rec('noteDetailNoRecording', async () => {
 		const r = await cardWithNote(`${CODE}-0003`);
-		return { clips: r.clips, detail: r.detail, visible: r.visible, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc, scrolled: r.scrolled };
+		return { cards: r.cards, detail: r.detail, visible: r.visible, menuItems: r.menuItems, afterOneEsc: r.afterOneEsc, scrolled: r.scrolled };
 	});
 
-	// --- 7. a LONG note body: six lines at once and the rest readable by scrolling ---
+	// --- 7. a LONG note card: its three folded lines, then its whole text when it is expanded ---
 	await rec('longNoteBodyScrolls', async () => {
 		const r = await cardWithNote(`${CODE}-0004`);
 		return { atTop: r.visible, layout: r.layout, scrolled: r.scrolled };
@@ -520,28 +529,22 @@ try {
 			const r = await cardWithNote(id);
 			const l2 = r.layout;
 			const card = l2?.card;
-			const inside = [l2?.left, l2?.right, l2?.notesHost, l2?.chatHost, l2?.list, l2?.detail].every(b => !b || (card && b.right <= card.right + 1 && b.bottom <= card.bottom + 1));
-			out.push({ width: w, stacked: l2?.stacked, leftWidth: l2?.left?.w, documentAtLeast200: (l2?.left?.w ?? 0) >= 200, cardW: card?.w, rightW: l2?.right?.w, chatHost: l2?.chatHost, chatMessages: l2?.chatMessages, notesHost: l2?.notesHost, detail: l2?.detail, visible: r.visible, nothingOutsideCard: inside, noNoteOpen: r.opened });
+			const inside = [l2?.left, l2?.right, l2?.notesHost, l2?.chatHost, l2?.list, l2?.openCard].every(b => !b || (card && b.right <= card.right + 1 && b.bottom <= card.bottom + 1));
+			out.push({ width: w, stacked: l2?.stacked, leftWidth: l2?.left?.w, documentAtLeast200: (l2?.left?.w ?? 0) >= 200, cardW: card?.w, rightW: l2?.right?.w, chatHost: l2?.chatHost, chatMessages: l2?.chatMessages, notesHost: l2?.notesHost, detail: l2?.openCard, visible: r.visible, nothingOutsideCard: inside, noNoteOpen: r.opened });
 		}
 		await page.setViewportSize({ width: 1600, height: 1000 }); await sleep(1200);
 		return out;
 	});
 
-	// --- 9. the document does not jump while a note is opened or the list is refreshed ---
+	// --- 9. the document does not jump while a card is expanded or the list is refreshed ---
 	await rec('documentDoesNotJump', async () => {
 		const r = await cardWithNote(`${CODE}-0003`);
 		const withNote = r.layout;
-		// a refresh with the note detail open: the list is reached first with a REAL click on "Back to list" (the
-		// detail covers the list, so the refresh button of the list is under it); the detail is opened again after
-		for (let i = 0; i < 4; i++) {
-			const open = await page.locator('.reader-note-detail-body').first().isVisible().catch(() => false);
-			if (!open) { break; }
-			await realClick('.reader-note-back');
-		}
+		// a refresh with a card expanded: the refresh button of the column is clicked (the cards do not cover it)
 		await realClick('.reader-notes-refresh'); await sleep(2000);
 		for (let i = 0; i < 4; i++) {
-			await realClick('.reader-note-row');
-			if (await page.locator('.reader-note-detail-body').first().isVisible().catch(() => false)) { break; }
+			await realClick('.reader-notes-list .reader-note-card');
+			if (await page.locator('.reader-note-card-open').first().isVisible().catch(() => false)) { break; }
 			await sleep(1500);
 		}
 		const stillOpen = await layout();
@@ -550,7 +553,7 @@ try {
 		const rel = (l, card) => l && card ? { x: l.x - card.x, y: l.y - card.y, w: l.w, h: l.h } : null;
 		const same = (a, b) => a && b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 		const noCard = r.opened?.card, withCard = withNote?.card, stillCard = stillOpen?.card;
-		return { noNoteOpen: r.opened?.left, withNote: withNote?.left, stillOpen: stillOpen?.left, documentBoxStays: same(rel(r.opened?.left, noCard), rel(withNote?.left, withCard)) && same(rel(withNote?.left, withCard), rel(stillOpen?.left, stillCard)), detailStaysOpen: !!stillOpen?.detail?.shown };
+		return { noNoteOpen: r.opened?.left, withNote: withNote?.left, stillOpen: stillOpen?.left, documentBoxStays: same(rel(r.opened?.left, noCard), rel(withNote?.left, withCard)) && same(rel(withNote?.left, withCard), rel(stillOpen?.left, stillCard)), cardStaysExpanded: !!stillOpen?.openCard };
 	});
 
 	// --- 10. the console errors of this run (a plain sentence first, then the raw ones) ---

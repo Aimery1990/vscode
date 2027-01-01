@@ -277,13 +277,11 @@ export class ReaderTts extends Disposable {
 export class ReaderAudioPlayer extends Disposable {
 
 	private readonly element: HTMLElement;
-	private readonly row: HTMLElement;
 	private audio: HTMLAudioElement;
 	private readonly playButton: HTMLButtonElement;
 	private readonly playIcon: HTMLElement;
 	private readonly body: HTMLElement;
 	private readonly audioText: HTMLElement;
-	private readonly originLine: HTMLElement;
 	private readonly statusLine: HTMLElement;
 	/** What this row shows: its audio element, and whether it should sound. */
 	private reading: IReaderReading;
@@ -324,13 +322,16 @@ export class ReaderAudioPlayer extends Disposable {
 	/** `card`: the card this row belongs to; without it the sound ends with the row. */
 	constructor(parent: HTMLElement, private readonly clip: IReaderAudioClip, private readonly fileService: IFileService, card?: string) {
 		super();
+		// DEMOW-0159 (Notes cards): the voice card is a small card like the note cards: the play / pause button in a
+		// row of its own on top (the Source button of the card goes next to it), the words it speaks and, when there
+		// is a message, that message below. No file name or page is written next to the text any more: the Source
+		// button's tooltip says where the words came from.
 		this.element = append(parent, $('div.reader-audio-clip'));
-		this.element.style.padding = '4px 0';
 
-		// one row: the play button on the left, the words it speaks and where they came from on the right
-		this.row = append(this.element, $('div.reader-audio-row'));
+		// the buttons of the card: the play / pause button; the notes view inserts the Source button in front of it
+		this.actions = append(this.element, $('div.reader-audio-head'));
 
-		this.playButton = append(this.row, $('button.reader-audio-play', { type: 'button', title: `Play the read aloud audio (${clip.fileName || 'browser voice'})` }));
+		this.playButton = append(this.actions, $('button.reader-audio-play', { type: 'button', title: 'Play the read aloud audio' }));
 		this.playIcon = append(this.playButton, $('span'));
 		this.playIcon.className = ThemeIcon.asClassName(Codicon.play);
 		this.playButton.style.display = 'inline-flex';
@@ -347,27 +348,24 @@ export class ReaderAudioPlayer extends Disposable {
 		this.playButton.style.minWidth = '26px';
 		this.playButton.style.flexShrink = '0';
 
-		this.audio = append(this.row, $('audio')) as HTMLAudioElement;
+		// the words that are spoken: the text of the selection, wrapped; a click on the card expands the card in
+		// place (the notes view), so a long passage is not cut for good
+		this.body = append(this.element, $('div.reader-audio-body'));
+		this.audioText = append(this.body, $('div.reader-audio-text'));
+		this.audioText.textContent = clip.text;
+
+		this.statusLine = append(this.body, $('div.reader-audio-status'));
+		this.statusLine.textContent = clip.browserVoice ? this.noAudioStatus() : '';
+
+		this.audio = append(this.element, $('audio')) as HTMLAudioElement;
 		this.dressAudio();
 		this.reading = { card, clip, audio: this.audio, loaded: false, wantsPlay: false, row: this };
 
-		// the words that are spoken: the first lines of the selection, wrapped so a long passage does not
-		// stretch the row, plus one line saying where the selection came from (B4: see the words)
-		this.body = append(this.row, $('div.reader-audio-body'));
-
-		this.audioText = append(this.body, $('div.reader-audio-text'));
-		const shown = clip.text.replace(/\s+/g, ' ').trim();
-		this.audioText.textContent = shown.length > 160 ? `${shown.slice(0, 160)}...` : shown;
-
-		this.originLine = append(this.body, $('div.reader-audio-origin'));
-		const origin = readerSourceLabel(clip.source, clip.page);
-		this.originLine.textContent = origin || (clip.browserVoice ? 'Browser voice reading' : clip.fileName);
-
-		this.statusLine = append(this.body, $('div.reader-audio-status'));
-		this.statusLine.textContent = clip.browserVoice ? this.noAudioStatus() : clip.fileName;
-
 		this._register(addDisposableListener(this.playButton, EventType.CLICK, () => { this.onPlayPressed(); }));
 	}
+
+	/** The button row of this card (the play / pause button); the notes view puts the Source button in it. */
+	readonly actions: HTMLElement;
 
 	get domNode(): HTMLElement {
 		return this.element;
@@ -515,8 +513,8 @@ export class ReaderAudioPlayer extends Disposable {
 				return;
 			}
 			reading.wantsPlay = false;
-			// plain sentence first, then the original error (UI rule)
-			this.statusLine.textContent = `Could not load ${this.clip.fileName}. ${String((err as Error | undefined)?.message || err)}`;
+			// plain sentence first, then the original error (UI rule); no file name is written on the card (item 9)
+			this.statusLine.textContent = `Could not load the audio file. Original error: ${String((err as Error | undefined)?.message || err)}`;
 		}
 	}
 
@@ -586,12 +584,13 @@ export class ReaderAudioPlayer extends Disposable {
 	}
 
 	/** The playback state of this clip: the codicon on the button, the state on the row, the highlight and the status
-	 * line all follow it (B4). The line says `Playing <file>` only while the audio really plays. */
+	 * line all follow it (B4). The line says `Playing` only while the audio really plays; no file name is written on
+	 * the card (DEMOW-0159 item 9: the Source button's tooltip says where the words came from). */
 	private setPlaying(playing: boolean): void {
 		this.playing = playing;
 		// the repo's codicon set has `play` and `debugPause` but no `pause` (DEMOW-0129)
 		this.playIcon.className = ThemeIcon.asClassName(playing ? Codicon.debugPause : Codicon.play);
-		this.playButton.title = playing ? 'Pause the read aloud audio' : `Play the read aloud audio (${this.clip.fileName || 'browser voice'})`;
+		this.playButton.title = playing ? 'Pause the read aloud audio' : 'Play the read aloud audio';
 		// the row states its own playback on itself, so a real check in the running app can read it (B4)
 		this.element.setAttribute('data-reader-audio-playing', playing ? 'true' : 'false');
 		// highlight the words being read while playing, so the user sees the text that is spoken
@@ -600,7 +599,7 @@ export class ReaderAudioPlayer extends Disposable {
 		if (this.clip.browserVoice || !this.clip.fileName) {
 			this.statusLine.textContent = this.noAudioStatus();
 		} else if (this.lastPlayError === undefined) {
-			this.statusLine.textContent = `${playing ? 'Playing ' : ''}${this.clip.fileName}`;
+			this.statusLine.textContent = playing ? 'Playing' : '';
 			this.showTime();
 		}
 	}
@@ -614,8 +613,8 @@ export class ReaderAudioPlayer extends Disposable {
 		return 'No audio file saved (older browser voice record). Read the text aloud again with a speech model set.';
 	}
 
-	/** Shows how far the audio has played (`Playing old-one.wav (0:03 / 0:21)`), so a real playback is visible in
-	 * the row; while it does not play, the same line without the word `Playing`. */
+	/** Shows how far the audio has played (`Playing 0:03 / 0:21`), so a real playback is visible in
+	 * the card; while it does not play, the same line without the word `Playing`. No file name is written (item 9). */
 	private showTime(): void {
 		if (!this.reading.loaded || !Number.isFinite(this.audio.duration) || this.lastPlayError !== undefined) {
 			return;
@@ -625,7 +624,7 @@ export class ReaderAudioPlayer extends Disposable {
 			return `${Math.floor(total / 60)}:${`${total % 60}`.padStart(2, '0')}`;
 		};
 		const playing = this.playing && !this.audio.paused && this.audio.currentTime < this.audio.duration;
-		this.statusLine.textContent = `${playing ? 'Playing ' : ''}${this.clip.fileName} (${clock(this.audio.currentTime)} / ${clock(this.audio.duration)})`;
+		this.statusLine.textContent = `${playing ? 'Playing ' : ''}${clock(this.audio.currentTime)} / ${clock(this.audio.duration)}`;
 	}
 
 	override dispose(): void {

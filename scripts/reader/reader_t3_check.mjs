@@ -133,9 +133,9 @@ try {
 		return {
 			quickInputTitle: widgetTitle, titleBeforeEdit: titleBefore, titleAfterEdit: 'My own note title',
 			folders: kids(`${CODE}-0001`),
-			listedRows: await page.locator('.reader-note-row').count(),
-			rowTitles: await page.locator('.reader-note-row-title').allInnerTexts(),
-			rowSources: await page.locator('.reader-note-row-source').allInnerTexts().catch(() => []),
+			listedRows: await page.locator('.reader-note-card').count(),
+			rowTitles: await page.locator('.reader-note-card-title').allInnerTexts(),
+			rowSources: await page.locator('.reader-note-card-source').evaluateAll(bs => bs.map(b => b.getAttribute('title'))).catch(() => []),
 			noteBodyAfter: noteBody(),
 			notification: (await h.notifications()).slice(-1)
 		};
@@ -148,31 +148,32 @@ try {
 		return { id, readme: read(path.join(h.mainWs, `${CODE}-0001`, id, '.agents', 'README.md')), ticketMd: read(path.join(h.mainWs, `${CODE}-0001`, id, '.agents', 'ticket.md')) };
 	});
 
-	// --- 5. a click on a note row shows its text below (read from its real ticket files) ---
+	// --- 5. a click on a note card expands it in place (DEMOW-0159: no note detail page any more) ---
 	//      the text is read from the DOM, so the fact is what is on screen, not what the file holds
 	const detailSnapshot = () => page.evaluate(() => {
-		const e = document.querySelector('.reader-note-detail-body');
+		const e = document.querySelector('.reader-note-card-open .reader-note-card-body');
 		if (!e) { return null; }
 		return {
 			text: e.textContent.slice(0, 400),
 			html: e.innerHTML.slice(0, 400),
-			headings: [...e.querySelectorAll('h1,h2,h3,h4')].map(x => x.textContent.trim()).slice(0, 8),
-			hasBold: !!e.querySelector('strong,b'),
-			openButton: !!document.querySelector('.reader-note-open'),
-			gotoButton: document.querySelector('.reader-note-goto')?.textContent ?? null
+			expanded: true,
+			sourceButton: !!document.querySelector('.reader-note-card-source'),
+			noBackButton: !document.querySelector('.reader-note-back'),
+			noOpenButton: !document.querySelector('.reader-note-open'),
+			noGotoButton: !document.querySelector('.reader-note-goto')
 		};
 	});
 	await rec('noteDetail', async () => {
-		await page.locator('.reader-note-row').first().click({ timeout: 5000 }); await sleep(2500); await h.shot('t3-5-note-detail');
+		await page.locator('.reader-note-card').first().click({ timeout: 5000 }); await sleep(2500); await h.shot('t3-5-note-detail');
 		return await detailSnapshot();
 	});
 
-	// --- 6. a selection in the note detail opens the SAME Reader menu (B8) ---
-	//      two tries: the first right-click may land before the detail is drawn; both are recorded
+	// --- 6. a selection in an expanded card opens the SAME Reader menu (B8) ---
+	//      two tries: the first right-click may land before the card is drawn; both are recorded
 	await rec('noteDetailMenu', async () => {
 		const once = async () => {
-			const p = await selectIn('.reader-note-detail-body');
-			if (!p) { return { error: 'no text in the note detail' }; }
+			const p = await selectIn('.reader-note-card-open .reader-note-card-body, .reader-note-card-body');
+			if (!p) { return { error: 'no text in the note card' }; }
 			await page.mouse.click(p.x, p.y, { button: 'right' }); await sleep(1200);
 			const items = await menuItems();
 			const visible = await page.locator('.monaco-menu .action-item .action-label:visible').count();
@@ -182,8 +183,8 @@ try {
 		};
 		const first = await once();
 		if (first.menuItems?.length) { return first; }
-		// the detail may not have been drawn yet: open the note again, wait, and try once more
-		await page.locator('.reader-note-row').first().click({ timeout: 5000 }).catch(() => undefined);
+		// the card may not have been drawn yet: expand the note again, wait, and try once more
+		await page.locator('.reader-note-card').first().click({ timeout: 5000 }).catch(() => undefined);
 		await sleep(3000);
 		const second = await once();
 		return { first, second };
@@ -211,9 +212,9 @@ try {
 		// one note of this ticket: the answer goes into it without another question
 		await sleep(5000); await h.shot('t3-7c-added');
 		const notifications = (await h.notifications()).slice(-2);
-		// the list still shows the note, and its detail shows the appended text on screen
-		const listedRows = await page.locator('.reader-note-row').count();
-		await page.locator('.reader-note-row').first().click({ timeout: 5000 }).catch(() => undefined);
+		// the list still shows the note, and its card shows the appended text on screen when expanded
+		const listedRows = await page.locator('.reader-note-card').count();
+		await page.locator('.reader-note-card').first().click({ timeout: 5000 }).catch(() => undefined);
 		await sleep(3000); await h.shot('t3-7d-note-after');
 		const detailAfter = await detailSnapshot();
 		const fileAfter = noteBody();
@@ -254,12 +255,12 @@ try {
 
 	// --- 10. the notes list survives the refresh button (B5) ---
 	await rec('refreshButton', async () => {
-		const before = await page.locator('.reader-note-row').count();
+		const before = await page.locator('.reader-note-card').count();
 		await page.locator('.reader-notes-refresh').first().click({ timeout: 5000 });
 		await sleep(2500); await h.shot('t3-10-refresh');
 		return {
-			rowsBefore: before, rowsAfterRefresh: await page.locator('.reader-note-row').count(),
-			rowTitles: await page.locator('.reader-note-row-title').allInnerTexts()
+			rowsBefore: before, rowsAfterRefresh: await page.locator('.reader-note-card').count(),
+			rowTitles: await page.locator('.reader-note-card-title').allInnerTexts()
 		};
 	});
 

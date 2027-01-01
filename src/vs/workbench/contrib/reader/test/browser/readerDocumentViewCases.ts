@@ -120,12 +120,12 @@ export async function selectionLeftOverDoesNotStopTheScroll(doc: Document): Prom
 export async function twoQuickZoomClicksKeepOneSize(doc: Document): Promise<void> {
 	const store = new DisposableStore();
 	try {
-		const { view, container, counts } = await buildView(doc, 8, { page: 1, zoom: 1 }, store);
+		const { view, pick, counts } = await buildView(doc, 8, { page: 1, zoom: 1 }, store);
 		const zoomStep = (view as unknown as { setPdfZoom(z: number): Promise<void> });
 		// the two clicks run back to back, the first re-render has not finished when the second starts
 		await Promise.all([zoomStep.setPdfZoom(1.4), zoomStep.setPdfZoom(1.6)]);
 		await settle();
-		const hosts = Array.from(container.querySelectorAll('.reader-pdf-page')) as Array<HTMLElement & { style: { width: string; height: string } }>;
+		const hosts = pick('.reader-pdf-page') as Array<HTMLElement & { style: { width: string; height: string } }>;
 		const sizes = new Set(hosts.map(h => `${h.style.width}:${h.style.height}`));
 		assert.strictEqual(sizes.size, 1, 'every page host of the document has the size of the last zoom');
 		assert.strictEqual(counts.zoom, 2, 'both zoom clicks laid the pages out');
@@ -138,12 +138,12 @@ export async function twoQuickZoomClicksKeepOneSize(doc: Document): Promise<void
 export async function openPdfLaysOneHostPerPage(doc: Document): Promise<void> {
 	const store = new DisposableStore();
 	try {
-		const { view, container } = await buildView(doc, 5, { page: 3, zoom: 1 }, store);
-		// a 5-page document lays 5 page hosts (a real browser page answers querySelectorAll, a bare node
-		// answers queryAll, the stand-in in the test entry)
-		const pageHosts = Array.from(container.querySelectorAll('.reader-pdf-page')) as Array<HTMLElement & { dataset: Record<string, string> }>;
+		const { view, pick } = await buildView(doc, 5, { page: 3, zoom: 1 }, store);
+		// a 5-page document lays 5 page hosts (a real browser page answers querySelectorAll, a stand-in node of a
+		// Node runner has no selector, so the fixture walks its tree: `pick`)
+		const pageHosts = pick('.reader-pdf-page') as Array<HTMLElement & { dataset: Record<string, string> }>;
 		assert.strictEqual(pageHosts.length, 5, 'one page host per page of the document');
-		assert.strictEqual(pageHosts[2].dataset['rendered'], 'true', 'the saved page is drawn');
+		assert.strictEqual(attrOf(pageHosts[2], 'rendered'), 'true', 'the saved page is drawn');
 		assert.strictEqual((view as unknown as Record<string, unknown>)['pdfPage'], 3, 'the view is on the saved page');
 	} finally {
 		store.dispose();
@@ -177,26 +177,124 @@ interface ViewFixture {
 	content: HTMLElement;
 	counts: { render: number; release: number; zoom: number };
 	store: DisposableStore;
+	/** The nodes of the container's tree that match a simple selector (see {@link pickNodes}). */
+	pick(selector: string): HTMLElement[];
+	/** The first node of the container's tree that matches a simple selector, or undefined. */
+	pickOne(selector: string): HTMLElement | undefined;
+}
+
+/** The nodes of one node's tree that match a simple selector: a real page answers `querySelectorAll`, a stand-in
+ *  element of a Node unit runner answers no selector at all (its `querySelectorAll` is empty), so its tree is
+ *  walked here. Matches a class (`.name`), a tag (`div`) and an id (`#name`), read from `className` /
+ *  `classList` / `tagName` / `id`, so a case reads the same nodes under both kinds of runner. */
+function pickNodes(root: unknown, selector: string): HTMLElement[] {
+	const wanted = selector.replace(/^[.#]/, '');
+	const byId = selector.startsWith('#');
+	const byTag = /^[a-zA-Z]/.test(selector);
+	const found: HTMLElement[] = [];
+	const hasName = (node: Record<string, unknown>): boolean => {
+		const classes = new Set<string>();
+		if (typeof node['className'] === 'string') {
+			for (const name of node['className'].split(/\s+/)) {
+				if (name) { classes.add(name); }
+			}
+		}
+		const list = node['classList'] as { contains?(name: string): boolean } | undefined;
+		if (list && typeof list.contains === 'function' && list.contains(wanted)) { classes.add(wanted); }
+		return classes.has(wanted);
+	};
+	const walk = (node: unknown): void => {
+		if (!node || typeof node !== 'object') { return; }
+		const n = node as Record<string, unknown>;
+		const children = Array.isArray(n['children']) ? n['children'] : (Array.isArray(n['childNodes']) ? n['childNodes'] : []);
+		for (const child of children) {
+			if (!child || typeof child !== 'object') { continue; }
+			const c = child as Record<string, unknown>;
+			const hit = byId
+				? String(c['id'] ?? '') === wanted
+				: byTag
+					? String(c['tagName'] ?? '').toLowerCase() === wanted.toLowerCase()
+					: hasName(c);
+			if (hit) { found.push(child as HTMLElement); }
+			walk(child);
+		}
+	};
+	walk(root);
+	return found;
+}
+
+/** One attribute of a node: one runner's stand-in keeps a set attribute in `dataset`, another in its own
+ *  attribute map, so both are read here (a case does not depend on which runner it got). */
+function attrOf(node: unknown, name: string): string | undefined {
+	const n = node as { dataset?: Record<string, string>; getAttribute?(name: string): string | null };
+	const inDataset = n.dataset?.[name];
+	if (inDataset !== undefined) { return inDataset; }
+	return n.getAttribute?.(name) ?? undefined;
+}
+
+/** The node a fixture builds the view in: the document it gets makes it (a real `<div>` under a browser test
+ *  page), a document that cannot make a node takes the stand-in the test entry put on it. */
+function makeNode(doc: Document, tag: string): HTMLElement {
+	const create = (doc as { createElement?: (tag: string) => unknown }).createElement;
+	if (typeof create === 'function') {
+		return create(tag) as HTMLElement;
+	}
+	const make = (doc as { __readerShimMake?: (tag: string) => unknown }).__readerShimMake;
+	return (typeof make === 'function' ? make(tag) : undefined) as HTMLElement;
+}
+
+/** Puts what a stand-in node of a Node unit runner lacks in place, so a case really drives the view: a small
+ *  listener registry (its own `addEventListener` / `dispatchEvent` do not deliver events, so the case's scroll would
+ *  never reach the view) and a 2d drawing context for a canvas (a stand-in has none, so every page would fall into
+ *  its per-page error path and stay undrawn). A node that already has both (a real browser page, the test entry's
+ *  stand-in) is left alone. Returns the node, so it reads as one step in `buildView`. */
+function giveItEvents(node: HTMLElement): HTMLElement {
+	const el = node as { addEventListener?(type: string, handler: () => void): void; dispatchEvent?(event: { type: string }): boolean };
+	let delivered = false;
+	try {
+		let calls = 0;
+		el.addEventListener?.call(node, 'reader-probe', () => { calls++; });
+		el.dispatchEvent?.call(node, { type: 'reader-probe' });
+		delivered = calls === 1;
+	} catch {
+		delivered = false;
+	}
+	if (delivered) {
+		return node; // this node delivers events on its own
+	}
+	const listeners = new Map<string, Array<(event: unknown) => void>>();
+	const add = (type: string, handler: (event: unknown) => void) => { const list = listeners.get(type) ?? []; list.push(handler); listeners.set(type, list); };
+	const drop = (type: string, handler: (event: unknown) => void) => { const list = listeners.get(type); if (!list) { return; } const at = list.indexOf(handler); if (at >= 0) { list.splice(at, 1); } };
+	const fire = (event: { type: string }) => { for (const handler of [...(listeners.get(event.type) ?? [])]) { handler(event); } return true; };
+	(node as { addEventListener(type: string, handler: (event: unknown) => void): void }).addEventListener = add;
+	(node as { removeEventListener(type: string, handler: (event: unknown) => void): void }).removeEventListener = drop;
+	(node as { dispatchEvent(event: { type: string }): boolean }).dispatchEvent = fire;
+	if (typeof (node as { getContext?: unknown }).getContext !== 'function') {
+		(node as unknown as { getContext(kind: string): Record<string, unknown> }).getContext = () => ({ fillRect: () => undefined, clearRect: () => undefined, fillText: () => undefined, save: () => undefined, restore: () => undefined, drawImage: () => undefined, measureText: () => ({ width: 0, actualBoundingBoxAscent: 0 }) });
+	}
+	return node;
 }
 
 /** A view of a fake PDF of `numPages` pages, its three render steps counted, its container appended to the
  *  document body and both put into the store the caller passes in. The nodes are read from the tree the view
- *  built: a real browser page answers `querySelector`, a bare node answers `queryAll`, so both work. */
+ *  built with the fixture's `pick` (a real page answers a selector on its own, a Node runner's stand-in node has
+ *  none, so its tree is walked). */
 async function buildView(doc: Document, numPages: number, state: { page?: number; zoom?: number } | undefined, store: DisposableStore): Promise<ViewFixture> {
-	// A runner whose document is only a plain object (the project's Node unit entry) gets the stand-in element
-	// the test entry put on it: the view builds its DOM in that node and the cases read the nodes back out of
-	// it, so the case works with a bare document too. A real browser page answers `querySelectorAll` on the
-	// container, a stand-in node answers `queryAll`, both are read below.
-	const body = doc.body as { appendChild(node: unknown): unknown };
-	const make = (doc as { __readerShimMake?: (tag: string) => unknown }).__readerShimMake;
-	// A document that can make a node makes it: under the project's browser test page that is a real <div>, so the
-	// view is built in the page and the cases read it with querySelectorAll. A plain-object document (a Node unit
-	// entry) takes the stand-in element the test entry put on it, which answers queryAll instead. A body that takes
-	// no node at all only loses the attachment; the view still builds its tree in the container.
-	const container = (typeof (doc as { createElement?: unknown }).createElement === 'function'
-		? doc.createElement('div')
-		: (typeof make === 'function' ? make('div') : doc.createElement('div'))) as HTMLElement;
-	try { body.appendChild(container); } catch { /* a runner whose body takes no node */ }
+	// Every node the document makes while the case runs is a node a case can drive (see {@link giveItEvents}), also
+	// the ones the view makes itself (its scrolling box, the page hosts, their canvases); the document is put back
+	// when the case is done.
+	const docHooks = doc as { createElement?: (tag: string) => unknown };
+	const makeOne = docHooks.createElement;
+	if (typeof makeOne === 'function') {
+		docHooks.createElement = (tag: string) => giveItEvents(makeOne.call(doc, tag) as HTMLElement);
+		store.add(toDisposable(() => { docHooks.createElement = makeOne; }));
+	}
+	// The container is a node the document makes (a real <div> under a browser test page, a stand-in under a Node
+	// unit runner); a node that would drop the case's events gets a listener registry of its own, so the view is
+	// built in it and the case reads and drives it. A body that takes no node at all only loses the attachment; the
+	// view still builds its tree in the container.
+	const container = giveItEvents(makeNode(doc, 'div'));
+	try { (doc.body as { appendChild(node: unknown): unknown }).appendChild(container); } catch { /* a runner whose body takes no node */ }
 	store.add(toDisposable(() => (container as { remove?(): void }).remove?.()));
 	// the view reads the pdfjs library from the window; the fake hands out the fake document
 	(mainWindow as unknown as { pdfjsLib?: unknown }).pdfjsLib = { getDocument: () => ({ promise: Promise.resolve(fakePdf(numPages)) }), renderTextLayer: undefined };
@@ -214,16 +312,10 @@ async function buildView(doc: Document, numPages: number, state: { page?: number
 	viewState['renderVisiblePdfPages'] = (...a: unknown[]) => { counts.render++; return renderVisible.apply(view, a); };
 	viewState['releaseDistantPdfPages'] = (...a: unknown[]) => { counts.release++; releaseDistant.apply(view, a); };
 	viewState['setPdfZoom'] = (zoom: number) => { counts.zoom++; return setZoom.call(view, zoom); };
-	const pickAll = (node: { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, selector: string): HTMLElement[] => {
-		const byReal = node.querySelectorAll?.(selector);
-		// a real browser page answers querySelectorAll with a NodeList (it has a length, it is no Array), a bare
-		// node answers queryAll with an Array; both are read here
-		if (byReal && typeof (byReal as { length?: unknown }).length === 'number') {
-			return Array.from(byReal as ArrayLike<HTMLElement>);
-		}
-		return (node.queryAll?.(selector) ?? []) as HTMLElement[]; // a bare node answers queryAll (the stand-in)
-	};
-	return { view, container, content: pickAll(container as unknown as { querySelectorAll?(s: string): unknown[]; queryAll?(s: string): unknown[] }, '.reader-doc-content')[0], counts, store };
+	const pick = (selector: string): HTMLElement[] => pickNodes(container, selector);
+	// the view always builds its scrolling box with this class, so the first one is its content
+	const content = pick('.reader-doc-content')[0] as HTMLElement;
+	return { view, container, content, counts, store, pick, pickOne: (selector: string) => pick(selector)[0] };
 }
 
 /** Lets the pending renders and the timer callbacks of the view finish. */

@@ -7,7 +7,7 @@ import './media/reader.css'; // the look of the whole card (the document view, t
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -26,9 +26,9 @@ import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/tic
 import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
-import { ReaderTts, ReaderAudioPlayer } from './readerTts.js';
+import { ReaderTts } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
-import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, makeNoteTitle } from '../common/reader.js';
+import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName } from '../common/reader.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
 import type { IReaderNoteEntry } from '../common/readerNotes.js';
@@ -121,13 +121,13 @@ const READER_USER_SCROLL_PX = 200;
  * itself again; its clip then goes to the card that is on the page now, not to the one that was thrown away. */
 const readerCardsOnPage = new Map<string, ReaderWidget>();
 
-/* DEMOW-0150 (the chat fix): the card is a FIXED height (740px, media/reader.css) in BOTH layouts and the boxes share
- * it by themselves: the read aloud box a fixed height when the card has recordings (hidden when it has none), the
- * chat a fixed 372px (its header 40 + the messages at least 80 + the whole input area with the Send button and the
- * model picker), and the notes box the rest. So the input box, the Send button and the model picker are always inside
- * the card, the messages keep at least 80px, the note detail shows at least six body lines with its buttons visible,
- * and the card height never changes with the number of recordings or with a note opened or closed. No heights are
- * measured or set in pixels here any more; the card only toggles the layout classes (reader-stacked, reader-has-clips). */
+/* DEMOW-0150 (the chat fix) + DEMOW-0159 (Notes cards): the card is a FIXED height (740px, media/reader.css) in BOTH
+ * layouts and the boxes share it by themselves: the Notes box (the card column: note cards and voice cards in one
+ * list) takes the room the chat leaves and the chat keeps a fixed 372px (its header 40 + the messages at least 80 +
+ * the whole input area with the Send button and the model picker). So the input box, the Send button and the model
+ * picker are always inside the card, the messages keep at least 80px, and the card height never changes with the
+ * number of notes or cards or with a card expanded or folded. No heights are measured or set in pixels here any
+ * more; the card only toggles the layout class (reader-stacked). */
 
 export class ReaderWidget extends Disposable {
 
@@ -137,7 +137,6 @@ export class ReaderWidget extends Disposable {
 	private readonly rightPane: HTMLElement;
 	private readonly notesHost: HTMLElement;
 	private readonly chatHost: HTMLElement;
-	private readonly audioHost: HTMLElement;
 	private readonly fileSelect: HTMLSelectElement;
 	/** DEMOW-0159 (item 1): the cross button right of the File dropdown that removes the selected file. */
 	private readonly removeFileBtn: HTMLButtonElement;
@@ -151,10 +150,6 @@ export class ReaderWidget extends Disposable {
 	/** DEMOW-0159: the card's own settings (its speech model, voice and Make ticket type); defaults when unset. */
 	private settings: IReaderCardSettings;
 	private knownFiles: Array<{ name: string; kind: string }> = [];
-	/** The read aloud players shown in the card (B4), rebuilt when the clips change. */
-	private audioPlayers: ReaderAudioPlayer[] = [];
-	/** The listeners of the rows drawn by the LAST renderAudioClips (B10); cleared before a new render. */
-	private readonly audioDisposables = new DisposableStore();
 	/** DEMOW-0147: which card this is (the ticket and the card's field on it): its living readings are found by it. */
 	private readonly cardId: string;
 	/** The editor this card was built in when that is not the ticket's own page (a ticket shown inside a workflow). */
@@ -236,24 +231,17 @@ export class ReaderWidget extends Disposable {
 
 		this.rightPane = append(columns, $('div.reader-right'));
 
-		// B4: the read aloud clips (audio + text) sit above the notes, in their own scroll box. DEMOW-0150 (the chat fix):
-		// the box keeps a FIXED height (media/reader.css) once the card has a recording and is hidden when it has none,
-		// so the card height never changes with the number of readings and the chat keeps its whole input area.
-		this.audioHost = append(this.rightPane, $('div.reader-audio-host'));
-
+		// DEMOW-0159 (Notes cards): the right column is TWO boxes: the Notes box on top (ONE column of small cards:
+		// a note card per Note child ticket and a voice card per reading aloud clip, earliest on top) and the chat
+		// below it. The separate "Read aloud" box is gone: its clips are voice cards in the Notes column.
 		this.notesHost = append(this.rightPane, $('div.reader-notes-host'));
 		this.notesHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
 		this.notesHost.style.background = READER_THEME.editorBackground;
-		// DEMOW-0150 (the chat fix): the notes box takes the room the fixed-height read aloud box and chat leave of the
-		// card's fixed height (`flex: 1 1 auto`, `min-height: 0` in media/reader.css). The view fills the box, the box
-		// clips what does not fit (`overflow: hidden`); the note detail is laid over the box (`position: absolute`,
-		// media/reader.css), so a note that is open covers the list instead of pushing the chat and the read aloud box
-		// out of the card, and "Back to list" gives the room back to the list.
+		// DEMOW-0150 (the chat fix): the notes box takes the room the fixed-height chat leaves of the card's fixed
+		// height (`flex: 1 1 auto`, `min-height: 0` in media/reader.css). The view fills the box and the card list
+		// scrolls inside it, so the card height never changes with the number of notes or cards.
 		this.notesHost.style.display = 'flex';
 		this.notesHost.style.flexDirection = 'column';
-		// the `position: relative` of the box (the note detail is laid over it) is in media/reader.css;
-		// the detail fills THIS box only in both layouts, so it never covers the document or the read
-		// aloud box (DEMOW-0150: the play buttons stay visible and clickable while a note is open)
 		this.notesHost.style.minWidth = '0';
 		this.notesHost.style.overflow = 'hidden';
 
@@ -272,12 +260,12 @@ export class ReaderWidget extends Disposable {
 		this.notesView = new ReaderNotesView(this.notesHost, {
 			ticketFolder: options.ticketFolder,
 			fileService: options.fileService,
-			// DEMOW-0150: the detail fills the notes box (the CSS `inset: 0`), so no pixel height is measured or set
-			detailHeight: undefined,
-			onSelect: (note, page) => this.onNoteSelected(note, page),
-			// DEMOW-0128 item 3: the "Open note" button opens the note's own ticket page in the editor
-			onOpenNote: note => this.openTicketPage(note.uri, note.title),
-			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y) // B8: the same menu in the note detail
+			// DEMOW-0159: the card this notes view belongs to (a living reading of a voice card is found by it)
+			cardId: this.cardId,
+			// DEMOW-0159 item 5: a card's Source button goes back to the source text in the document
+			onSourceClick: source => this.onSourceClick(source),
+			log: line => this.options.logService.info(line),
+			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y) // B8: the same menu in a card
 		});
 		this.chatHostWidget = new ReaderChatHost(this.chatHost, {
 			ticketFolder: options.ticketFolder,
@@ -340,9 +328,10 @@ export class ReaderWidget extends Disposable {
 			this._register(addDisposableListener(mainWindow, evt, () => { this.lastUserScrollAt = Date.now(); }, true));
 		}
 
-		// DEMOW-0147: the rows are there at once, before the files are read: a reading that plays while the page draws
-		// itself again gets its row and its pause button back without a wait
-		this.renderAudioClips();
+		// DEMOW-0159 (Notes cards): the card column shows the stored clips as voice cards at once, before the files
+		// are read: a reading that plays while the page draws itself again gets its card and its pause button back
+		// without a wait
+		this.notesView.setClips(this.value.audioClips);
 		void this.refreshFiles();
 	}
 
@@ -408,17 +397,15 @@ export class ReaderWidget extends Disposable {
 
 	override dispose(): void {
 		// B10 / DEMOW-0132: closing the ticket page or switching the card away takes EVERYTHING this card
-		// built with it. The order matters: the audio players first (they hold their own DOM and audio
-		// element), then the chat (it hides its widget and disposes the listeners of the docked host),
-		// then the notes list (the row and detail listeners of the last refresh), then the document view
-		// (the listeners of the document open now, the open PDF pages and their scroll / mouse listeners),
-		// and finally this class's own listeners (the file select and the Import button). super.dispose()
-		// releases those last ones, so reopening the same ticket builds one card again and nothing of the
-		// old one is left on the page.
+		// built with it. The order matters: the chat first (it hides its widget and disposes the listeners of
+		// the docked host), then the notes view (it hands the living readings of its voice cards over and takes
+		// the cards down), then the document view (the listeners of the document open now, the open PDF pages and
+		// their scroll / mouse listeners), and finally this class's own listeners (the file select and the Import
+		// button). super.dispose() releases those last ones, so reopening the same ticket builds one card again
+		// and nothing of the old one is left on the page.
 		// DEMOW-0147: the page throws the card away also when it only draws itself again. Then its readings go on
 		// and the next card shows them; when the user left the page, they end here.
 		const shown = this.isTicketPageShown();
-		this.clearAudioRows(shown);
 		if (!shown) {
 			readerReadings.leave(this.cardId);
 		}
@@ -635,22 +622,35 @@ export class ReaderWidget extends Disposable {
 		});
 	}
 
-	private onNoteSelected(note: { title: string; excerpt?: string }, page?: number): void {
-		if (page && page > 0) {
-			this.documentView.scrollToPage?.(page);
-		}
-	}
-
 	/**
-	 * DEMOW-0128 item 3: opens one ticket's own page in the editor (the same input the notification's Open button
-	 * uses), so a note in the list can be opened and not only selected in the tree.
+	 * DEMOW-0159 item 5: a card's Source button was pressed. The document on the left goes back to the passage the
+	 * card was made from: another file is opened first when the card's file is not the one shown now, a PDF jumps to
+	 * its page, Markdown and text scroll to the first place the card's text appears. When the file is not in this
+	 * ticket any more, one plain sentence says so. The card itself does not expand or fold and the card list does
+	 * not move (item 5): only the document view is touched here.
 	 */
-	private openTicketPage(folder: URI, name?: string): void {
-		const label = (name ?? '').trim() || folder.path.split('/').pop() || 'Ticket';
-		this.options.instantiationService.invokeFunction(accessor => {
-			const editorService = accessor.get(IEditorService);
-			void editorService.openEditor(new EntityDetailEditorInput(folder, label), { pinned: true });
-		});
+	private onSourceClick(source: { fileName?: string; page?: number; text?: string }): void {
+		const name = (source.fileName ?? '').trim();
+		if (!name) {
+			return; // the card has no source to go to
+		}
+		const found = this.knownFiles.find(f => f.name === name)
+			?? this.knownFiles.find(f => f.name.toLowerCase() === name.toLowerCase());
+		if (!found) {
+			// the file is not in this ticket any more: one plain sentence in the document area (item 5)
+			this.documentView.showMissingFile(name);
+			return;
+		}
+		void (async () => {
+			// DEMOW-0159 (item 4): the document opens the source file when it does not show it yet — also after
+			// the "file is gone" message (the message shows no file at all), so pressing the Source of a card whose
+			// file is there brings that file back with its passage, instead of leaving the message on the left
+			if (!this.documentView.isShowing(found.name)) {
+				this.fileSelect.value = found.name;
+				await this.openFile(found.name);
+			}
+			this.documentView.reveal(source.page, source.text);
+		})();
 	}
 
 	private addAudioClip(clip: IReaderAudioClip, reading?: IReaderReading): void {
@@ -696,7 +696,8 @@ export class ReaderWidget extends Disposable {
 			? [...existing.slice(0, same), clip, ...existing.slice(same + 1)]
 			: [...existing, clip];
 		this.updateValue({ audioClips: clips });
-		this.renderAudioClips();
+		// DEMOW-0159 (Notes cards): the new clip is a new voice card at the bottom of the Notes column
+		this.notesView.setClips(this.value.audioClips);
 	}
 
 	/**
@@ -735,93 +736,7 @@ export class ReaderWidget extends Disposable {
 			return; // the card already has this note
 		}
 		this.updateValue({ audioClips: clips });
-		this.renderAudioClips();
-	}
-
-	/** Takes the rows of the last draw away. `keep`: their living readings go on and the next rows show them. */
-	private clearAudioRows(keep: boolean): void {
-		const boxTop = this.audioHost.scrollTop;
-		for (const player of this.audioPlayers) {
-			if (keep && player.keepsReading) {
-				player.takeAudio(boxTop);
-			}
-			player.dispose();
-		}
-		this.audioPlayers = [];
-		// B10: the listeners of the rows live in this store, so the rows of a card do not stack listeners
-		this.audioDisposables.clear();
-	}
-
-	/** B4: shows one playable row per audio clip (play / pause + the text it speaks). DEMOW-0147: a row whose clip has a
-	 * living reading (it was just made, it plays, the user paused it) shows that reading and goes on with it; every
-	 * other row is loaded ready for a press, so a card that only opens makes no sound. */
-	private renderAudioClips(): void {
-		if (this._store.isDisposed) {
-			return; // this card is off the page: the next one draws the rows
-		}
-		let boxTop = this.audioPlayers.length ? this.audioHost.scrollTop : undefined;
-		this.clearAudioRows(true);
-		clearNode(this.audioHost);
-		const clips = this.value.audioClips ?? [];
-		// DEMOW-0150 (the chat fix): the card carries a class while it has recordings, so the stacked layout can put the
-		// read aloud box in its own place (media/reader.css). The card height itself never changes with it.
-		this.element.classList.toggle('reader-has-clips', clips.length > 0);
-		if (!clips.length) {
-			// DEMOW-0150 (the chat fix): with no recording the box is hidden, so it costs no room and the notes box
-			// takes the whole rest of the column (media/reader.css).
-			hide(this.audioHost);
-			return;
-		}
-		show(this.audioHost);
-		const title = append(this.audioHost, $('div.reader-audio-title', undefined, 'Read aloud'));
-		title.style.fontSize = '11px';
-		// DEMOW-0142 (fix 4): the message of a failed / hint row is written ONCE, in its own row (the status
-		// line of it), wrapped so it is fully visible also when the window is narrow; no second box repeats it.
-		let newRow: ReaderAudioPlayer | undefined;
-		for (const clip of clips) {
-			const player = new ReaderAudioPlayer(this.audioHost, clip, this.options.fileService, this.cardId);
-			this.audioPlayers.push(player);
-			const reading = clip.fileName ? readerReadings.find(this.cardId, clip) : undefined;
-			// a fact written on the row: `autoplay` = it starts by itself, `carried` = it goes on with the sound of the
-			// row before it, `ready` = it waits for a press
-			const draw = !reading ? 'ready' : reading.loaded ? 'carried' : reading.wantsPlay ? 'autoplay' : 'ready';
-			player.domNode.setAttribute('data-reader-audio-draw', draw);
-			if (reading) {
-				this.options.logService.info(`[Reader] row draw: ${clip.fileName} ${draw}`);
-				boxTop ??= reading.boxTop;
-				player.adoptAudio(reading.audio, reading);
-			}
-			if (draw === 'autoplay') {
-				newRow = player;
-			}
-			void player.load(this.options.ticketFolder, draw === 'autoplay');
-			// B4: the note this reading aloud made can be opened from the card, not only from the notes list
-			this.addNoteButton(player);
-		}
-		// the box shows the row that starts now, else it stands where the user left it
-		if (boxTop !== undefined) {
-			this.audioHost.scrollTop = boxTop;
-		}
-		if (newRow) {
-			const row = newRow.domNode.getBoundingClientRect(), box = this.audioHost.getBoundingClientRect();
-			if (row.top < box.top || row.bottom > box.bottom) {
-				this.audioHost.scrollTop += row.top - box.top;
-			}
-		}
-	}
-
-	/** B4: the "Open note" button of one clip row (only for a clip that carries its note ticket). */
-	private addNoteButton(player: ReaderAudioPlayer): void {
-		const clip = player.clipValue;
-		if (!clip.noteTicket) {
-			return;
-		}
-		const openBtn = append(player.domNode, $('button.reader-audio-note', { type: 'button', title: 'Open the note this reading aloud made' }));
-		const icon = append(openBtn, $('span'));
-		icon.className = ThemeIcon.asClassName(Codicon.note);
-		append(openBtn, $('span.reader-audio-note-label', undefined, 'Open note'));
-		const noteTicket = clip.noteTicket;
-		this.audioDisposables.add(addDisposableListener(openBtn, EventType.CLICK, () => this.openTicketPage(URI.file(noteTicket), makeNoteTitle(clip.text))));
+		this.notesView.setClips(this.value.audioClips);
 	}
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {

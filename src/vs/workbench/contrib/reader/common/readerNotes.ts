@@ -44,6 +44,116 @@ export interface IReaderNoteEntry {
 	 * the list row and the note detail show the source next to the quote (DEMOW-0128 item 1).
 	 */
 	readonly source?: string;
+	/**
+	 * DEMOW-0159 (Notes cards): when the note was made, read from the real `- **Created At**: ...` field of its
+	 * ticket file (ms since the epoch; undefined when the field is missing or not a date). The Notes card list
+	 * sorts by it, earliest first.
+	 */
+	readonly createdAt?: number;
+}
+
+/**
+ * DEMOW-0159 (Notes cards): splits a note body into the part before its `## My notes` heading and the part under
+ * it. `main` is everything up to the heading (trimmed); `myNotes` is the user's own text under the heading, and is
+ * `undefined` when the body has no `## My notes` heading or nothing was written under it (the card then shows no
+ * "My notes" title). Pure text, no DOM: the Node note tests can drive it.
+ */
+export function splitMyNotesSection(text: string): { main: string; myNotes?: string } {
+	const lines = (text ?? '').split(/\r?\n/);
+	const at = lines.findIndex(line => /^#{1,6}\s*My notes\s*$/i.test(line.trim()));
+	if (at < 0) {
+		return { main: (text ?? '').trim() };
+	}
+	const main = lines.slice(0, at).join('\n').trim();
+	const myNotes = lines.slice(at + 1).join('\n').trim();
+	return myNotes ? { main, myNotes } : { main };
+}
+
+/**
+ * DEMOW-0159 (Notes cards, items 6 and 7): the note body as a card shows it. The `>` prefix of a quote line is
+ * dropped — every level of it, so a nested quote (`>> deeper`) also starts at the left edge, the card being plain
+ * text with no nesting to show — and a standalone `(Source: ...)` line is left out (the source lives in the Source
+ * button's tooltip alone). Lines inside a code block (``` or ~~~ fences) stay exactly as written: a `>` there is the
+ * user's own text, not a quote marker, and blank lines inside the block are not collapsed. The note FILE keeps its
+ * text exactly as written; this is only what a card draws. Pure text, no DOM: the Node note tests drive it.
+ */
+export function noteCardText(text: string): string {
+	const out: string[] = [];
+	const inCode: boolean[] = []; // true: the line stands inside a code block (the fence markers themselves excluded)
+	let inFence = false;
+	for (const line of (text ?? '').split(/\r?\n/)) {
+		if (/^\s*(```|~~~)/.test(line)) {
+			inFence = !inFence;
+			out.push(line);
+			inCode.push(false);
+			continue;
+		}
+		if (inFence) {
+			out.push(line); // a code block: the user's words as written, no marker dropped
+			inCode.push(true);
+			continue;
+		}
+		const stripped = line.replace(/^\s*>+\s?/, '');
+		if (/^\(Source:.*\)\s*$/.test(stripped.trim())) {
+			continue; // the source line: the Source button's tooltip says it instead
+		}
+		out.push(stripped);
+		inCode.push(false);
+	}
+	// collapse runs of blank lines outside code blocks (inside a block they stay as written)
+	const res: string[] = [];
+	let prevBlank = false;
+	for (let i = 0; i < out.length; i++) {
+		const blank = out[i].trim() === '';
+		if (!inCode[i] && blank) {
+			if (prevBlank) {
+				continue;
+			}
+			prevBlank = true;
+		} else {
+			prevBlank = false;
+		}
+		res.push(out[i]);
+	}
+	return res.join('\n').trim();
+}
+
+/** What a note card shows of a body besides its quote: the sections a card draws below the text. */
+export interface INoteBodySections {
+	/** The text under an `## Answer from the chat` heading (an "Add to note" answer), when the body has one. */
+	readonly answer?: string;
+	/** The user's own words under a `## My notes` heading, when the body has some. */
+	readonly myNotes?: string;
+}
+
+/**
+ * DEMOW-0159 (Notes cards, item 5): the sections of a note body a voice card shows below the spoken text — the
+ * answer of the chat (`## Answer from the chat`, an "Add to note" answer) and the user's own words under
+ * `## My notes`. A section that is missing or empty is not in the result (the card draws no title for it). The
+ * section texts go through {@link noteCardText} (no `>` prefix, no source line). Pure text, no DOM.
+ */
+export function noteBodySections(text: string): INoteBodySections {
+	const lines = (text ?? '').split(/\r?\n/);
+	const parts: Record<'answer' | 'myNotes', string[]> = { answer: [], myNotes: [] };
+	let current: 'answer' | 'myNotes' | undefined;
+	for (const line of lines) {
+		const heading = line.trim().match(/^#{1,6}\s*(Answer from the chat|My notes)\s*$/i);
+		if (heading) {
+			current = heading[1].toLowerCase() === 'my notes' ? 'myNotes' : 'answer';
+			continue;
+		}
+		if (current) {
+			// any other heading INSIDE a section (### Draft, ## More ...) belongs to that section: the card shows the
+			// section as the file writes it, sub-headings and their words included, up to the next section heading
+			parts[current].push(line);
+		}
+	}
+	const result: { answer?: string; myNotes?: string } = {};
+	const answer = noteCardText(parts.answer.join('\n'));
+	const myNotes = noteCardText(parts.myNotes.join('\n'));
+	if (answer) { result.answer = answer; }
+	if (myNotes) { result.myNotes = myNotes; }
+	return result;
 }
 
 /** The meta fields read from a ticket file's real `- **Key**: value` lines. */
@@ -74,14 +184,21 @@ export async function readNoteChildren(ticketFolder: URI, fileService: IReaderNo
 	const entries: IReaderNoteEntry[] = [];
 	let children: IFileStatWithMetadata['children'];
 	try {
-		const resolved = await fileService.resolve(ticketFolder);
+		// DEMOW-0159 (Notes cards): with the metadata resolved the children carry their own `mtime`, which is the
+		// fallback creation time of a note whose ticket file has no `- **Created At` field (a note the app just made
+		// then still sorts at the bottom). A resolve without it lists the children by name only.
+		const resolved = await fileService.resolve(ticketFolder, { resolveMetadata: true });
 		children = resolved.children ?? [];
 	} catch {
 		children = [];
 	}
 	for (const child of children) {
 		if (child.isDirectory && !child.name.startsWith('.')) {
-			const meta = await readNoteMeta(child.resource, fileService);
+			// the child's own modification time, when it has one (a number in the project's file service, a Date
+			// in another one); a child whose time cannot be read gets no fallback at all
+			const mtime = child.mtime as number | Date | undefined;
+			const fallback = mtime instanceof Date ? mtime.getTime() : typeof mtime === 'number' && Number.isFinite(mtime) ? mtime : undefined;
+			const meta = await readNoteMeta(child.resource, fileService, fallback);
 			if (meta) {
 				entries.push(meta);
 			}
@@ -97,8 +214,9 @@ export async function readNoteChildren(ticketFolder: URI, fileService: IReaderNo
 	return entries.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** The note metadata of one child folder, or undefined when its real ticket file is not a Note. */
-export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileService): Promise<IReaderNoteEntry | undefined> {
+/** The note metadata of one child folder, or undefined when its real ticket file is not a Note.
+ *  `fallbackCreatedAt` stands in when the ticket file carries no readable `- **Created At` field. */
+export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileService, fallbackCreatedAt?: number): Promise<IReaderNoteEntry | undefined> {
 	const id = folder.path.split('/').pop() ?? folder.path;
 	try {
 		// the real ticket file: `- **Ticket Type**: note` says it is a note (any workspace code, read with the
@@ -120,7 +238,14 @@ export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileServ
 		const excerpt = firstExcerptLine(body) || firstNonEmptyLine(body) || '';
 		const page = pageMentionIn(body);
 		const source = sourceNameIn(body);
-		return { uri: folder, id, title, excerpt, page, source };
+		// DEMOW-0159 (Notes cards): the note's own creation time, from the real `- **Created At**: ...` field; the
+		// card list sorts by it. A missing field or a value that is not a date falls back to the folder's own
+		// modification time (a note the app just made still sorts at the bottom); only a note whose folder cannot
+		// be read either gets no time at all.
+		const createdRaw = readTopLevelMetadata(ticketText, 'Created At');
+		const parsed = createdRaw ? Date.parse(createdRaw) : Number.NaN;
+		const createdAt = Number.isFinite(parsed) ? parsed : fallbackCreatedAt;
+		return { uri: folder, id, title, excerpt, page, source, ...(Number.isFinite(createdAt ?? Number.NaN) ? { createdAt } : {}) };
 	} catch {
 		// a child that cannot be read is not a note (or its files are half-written)
 	}
@@ -428,7 +553,9 @@ export function sourceNameIn(text: string): string | undefined {
 	if (!match) {
 		return undefined;
 	}
-	const name = (match[1] ?? match[2] ?? '').trim();
+	// DEMOW-0159: `(Source: b.md, page 1)` names the FILE only - the page is read by pageMentionIn on its own, so
+	// the Source button's tooltip does not say the page twice ("Source: b.md, page 1, page 1")
+	const name = (match[1] ?? match[2] ?? '').trim().replace(/,?\s*page\s+\d+\s*$/i, '');
 	return name || undefined;
 }
 

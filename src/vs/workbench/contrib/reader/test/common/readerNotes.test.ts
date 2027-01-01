@@ -14,8 +14,11 @@ import {
 	parseTicketMetaFields,
 	firstExcerptLine,
 	firstNonEmptyLine,
+	noteBodySections,
+	noteCardText,
 	pageMentionIn,
 	sourceNameIn,
+	splitMyNotesSection,
 	stripTicketFrontMatter,
 	IReaderNoteEntry
 } from '../../common/readerNotes.js';
@@ -217,6 +220,76 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(sourceNameIn('just my own words'), undefined);
 	});
 
+	// DEMOW-0159 (Notes cards, items 6 and 7): what a card draws of the note body
+	test('noteCardText drops the > prefix and the standalone source line', () => {
+		const body = '> Plain line 40.\n> Plain line 41.\n\n(Source: c.txt)\n\n## My notes\n';
+		const shown = noteCardText(body);
+		assert.strictEqual(shown, 'Plain line 40.\nPlain line 41.\n\n## My notes', 'the quote starts at the left edge, the source line is out');
+		assert.ok(!shown.includes('>'), 'no > prefix is left');
+		assert.ok(!/c\.txt/.test(shown), 'the file name is not on the card');
+	});
+
+	test('noteCardText keeps the user words and an empty body stays empty', () => {
+		assert.strictEqual(noteCardText('My own words only'), 'My own words only');
+		assert.strictEqual(noteCardText('(Source: b.md)'), '', 'a body that is only the source line shows nothing');
+		assert.strictEqual(noteCardText(''), '');
+	});
+
+	test('noteCardText drops every level of a nested quote', () => {
+		assert.strictEqual(noteCardText('>> deeper'), 'deeper', 'a nested quote starts at the left edge too');
+		assert.strictEqual(noteCardText('>> nested\n> one\nplain'), 'nested\none\nplain');
+	});
+
+	test('noteCardText leaves a code block as written', () => {
+		const shown = noteCardText('```\n> ls -la\n\n\nx\n```\n> quote line');
+		assert.ok(shown.includes('> ls -la'), 'the > inside the code block is the user text and stays');
+		assert.ok(shown.includes('\n\n\nx\n'), 'blank lines inside the code block stay as written');
+		assert.ok(shown.endsWith('> quote line'.replace('> ', '')), 'the quote outside the block loses its prefix');
+	});
+
+	// DEMOW-0159 (Notes cards, item 5): the sections a voice card shows of its note
+	test('noteBodySections finds the answer and the My notes words', () => {
+		const body = [
+			'> A second old recording with a note of its own.',
+			'(Source: book.pdf, page 4)',
+			'## My notes',
+			'Words I wrote under my reading.',
+			'(Source: book.pdf, page 4)'
+		].join('\n');
+		const sections = noteBodySections(body);
+		assert.strictEqual(sections.myNotes, 'Words I wrote under my reading.', 'the user words, without the source line');
+		assert.strictEqual(sections.answer, undefined, 'no answer section in this note');
+	});
+
+	test('noteBodySections finds an Add to note answer and an empty My notes section', () => {
+		const body = [
+			'> The quote',
+			'(Source: a.txt)',
+			'## Answer from the chat',
+			'',
+			'This is a local test answer from the fake service.',
+			'## My notes',
+			''
+		].join('\n');
+		const sections = noteBodySections(body);
+		assert.strictEqual(sections.answer, 'This is a local test answer from the fake service.');
+		assert.strictEqual(sections.myNotes, undefined, 'an empty My notes section has no words');
+	});
+
+	test('noteBodySections of a note without sections shows nothing', () => {
+		const sections = noteBodySections('> Only a quote\n(Source: a.txt)\n');
+		assert.strictEqual(sections.answer, undefined);
+		assert.strictEqual(sections.myNotes, undefined);
+	});
+
+	test('noteBodySections keeps a sub-heading inside its section', () => {
+		const one = noteBodySections('## My notes\n### Draft\nidea under the heading');
+		assert.strictEqual(one.myNotes, '### Draft\nidea under the heading', 'the sub-heading and its words stay in My notes');
+		const both = noteBodySections('## Answer from the chat\n### Part one\nanswer words\n## My notes\n### Draft\nidea');
+		assert.strictEqual(both.answer, '### Part one\nanswer words');
+		assert.strictEqual(both.myNotes, '### Draft\nidea');
+	});
+
 	// --------------------------------------------------------------------------------------------
 	// The fixtures below are the REAL files of the note ticket the app created while T3 was worked on
 	// (probe run in the real app, workspace code `RDR`, note `RDR-0002`): the note is listed, its title
@@ -334,5 +407,63 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.ok(body.startsWith('> Line 1: the quick brown'), 'the body starts with the quote the note holds');
 		assert.ok(body.includes('## My notes'), 'the body keeps the My notes section the app wrote');
 		assert.ok(!body.includes('# RDR-0002'), 'the heading of the ticket file is not part of the body');
+	});
+
+	// --- DEMOW-0159 (Notes cards): the card list sorts by the note's creation time, and a card shows the user's
+	//     own words under `## My notes` only when there are some ---
+
+	test('splitMyNotesSection splits the note body at its My notes heading (DEMOW-0159)', () => {
+		const withOwn = splitMyNotesSection('> The quote from the doc\nA second line of the note\n## My notes\nMy own words here.');
+		assert.strictEqual(withOwn.main, '> The quote from the doc\nA second line of the note', 'the part before the heading is the note text');
+		assert.strictEqual(withOwn.myNotes, 'My own words here.', 'the part under the heading is the user\'s own words');
+
+		const without = splitMyNotesSection('> The quote from the doc\nA second line of the note');
+		assert.strictEqual(without.main, '> The quote from the doc\nA second line of the note', 'a body without the heading is the whole note text');
+		assert.strictEqual(without.myNotes, undefined, 'no My notes title is shown when there are no own words');
+
+		const emptySection = splitMyNotesSection('> The quote from the doc\n## My notes\n');
+		assert.strictEqual(emptySection.myNotes, undefined, 'an empty My notes section shows no title either');
+		assert.strictEqual(emptySection.main, '> The quote from the doc', 'its text stays the note text');
+
+		const hashes = splitMyNotesSection('Text\n### My notes\nMine.');
+		assert.strictEqual(hashes.myNotes, 'Mine.', 'any heading level up to h6 works');
+
+		const empty = splitMyNotesSection('   ');
+		assert.strictEqual(empty.main, '', 'an empty body gives an empty note text and no My notes');
+		assert.strictEqual(empty.myNotes, undefined, 'an empty body has no My notes');
+	});
+
+	test('readNoteChildren gives every note its creation time from the real Created At field (DEMOW-0159)', async () => {
+		const root = URI.file('/tmp/reader-test/workspace-cards');
+		const old = URI.joinPath(root, 'ABC-0201');
+		const newer = URI.joinPath(root, 'ABC-0202');
+		const noDate = URI.joinPath(root, 'ABC-0203');
+		const files = new InMemoryNoteFileService({
+			[old.path + '/.agents/ticket.md']: ['# ABC-0201', '', '- **Ticket Type**: note', '- **Created At**: 2026-01-01 09:00', ''].join('\n'),
+			[old.path + '/.agents/README.md']: '# ABC-0201\n\n- **Ticket Type**: note\n- **Title**: The long note\n- **Created At**: 2026-01-01 09:00\n- **Description**: The long note text (Source: book.pdf, page 5)\n',
+			[newer.path + '/.agents/ticket.md']: ['# ABC-0202', '', '- **Ticket Type**: note', '- **Created At**: 2026-01-03 09:00', ''].join('\n'),
+			[newer.path + '/.agents/README.md']: '# ABC-0202\n\n- **Ticket Type**: note\n- **Title**: A note with my own words\n- **Created At**: 2026-01-03 09:00\n- **Description**: The quote<br>## My notes<br>My own words.\n',
+			[noDate.path + '/.agents/ticket.md']: ['# ABC-0203', '', '- **Ticket Type**: note', ''].join('\n'),
+			[noDate.path + '/.agents/README.md']: '# ABC-0203\n\n- **Ticket Type**: note\n- **Title**: A note without a Created At\n',
+		});
+
+		const notes = await readNoteChildren(root, files);
+		assert.strictEqual(notes.length, 3, 'all three note children are listed');
+		assert.strictEqual(notes[0].createdAt, Date.parse('2026-01-01 09:00'), 'the creation time is the real Created At field');
+		assert.strictEqual(notes[1].createdAt, Date.parse('2026-01-03 09:00'), 'a newer note has a later time');
+		assert.ok(notes[0].createdAt! < notes[1].createdAt!, 'the card list can sort the notes by it, earliest first');
+		assert.strictEqual(notes[2].createdAt, 0, 'a note without the Created At field falls back to the folder modification time (0 in the in-memory file service)');
+		assert.strictEqual(notes[1].source, undefined, 'a note without a source mention has no source');
+	});
+
+	test('readNoteBodyText of a note with My notes gives the split card text (DEMOW-0159)', async () => {
+		const note = URI.file('/tmp/reader-test/workspace-cards/ABC-0202');
+		const files = new InMemoryNoteFileService({
+			[note.path + '/.agents/README.md']: '# ABC-0202\n\n- **Ticket Type**: note\n- **Title**: A note with my own words\n- **Description**: The quote from b.md<br>## My notes<br>My own words.\n',
+		});
+		const entry: IReaderNoteEntry = { uri: note, id: 'ABC-0202', title: 'A note with my own words', excerpt: '' };
+		const split = splitMyNotesSection(await readNoteBodyText(entry, files));
+		assert.strictEqual(split.main, 'The quote from b.md', 'the card body holds the note text only');
+		assert.strictEqual(split.myNotes, 'My own words.', 'the card shows the user\'s own words under it when expanded');
 	});
 });

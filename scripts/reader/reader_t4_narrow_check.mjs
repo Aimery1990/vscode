@@ -72,7 +72,7 @@ const geom = () => {
 		stacked: w.classList.contains('reader-stacked'),
 		card: { w: Math.round(wr.width), h: Math.round(wr.height) },
 		widget: box('.reader-widget'), toolbar: box('.reader-toolbar'), columns: cols, left, right,
-		docContent: box('.reader-doc-content'), notes: box('.reader-notes-host'), chat: box('.reader-chat-host'), audio: box('.reader-audio-host'),
+		docContent: box('.reader-doc-content'), notes: box('.reader-notes-host'), chat: box('.reader-chat-host'), audio: box('.reader-notes-list .reader-audio-card'),
 		docTextSample: (w.querySelector('.reader-doc-text, .reader-doc-markdown')?.textContent ?? '').slice(0, 40),
 		pdfPages: w.querySelectorAll('.reader-pdf-page').length,
 		label: w.querySelector('.reader-doc-page-label')?.textContent ?? null,
