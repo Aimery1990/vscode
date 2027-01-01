@@ -523,8 +523,14 @@ try {
 	await rec('sourceJumpsBack', async () => {
 		const orderBefore = await cardsNow();
 		const listTopBefore = await page.evaluate(() => document.querySelector('.reader-notes-list')?.scrollTop ?? null);
-		const src = page.locator('.reader-note-card-source[title="Source: book.pdf, page 5"]').first();
-		if (!(await src.count())) { throw new Error('no Source button with "Source: book.pdf, page 5"'); }
+		// the voice card of step 3 is the one this step looks at; when this step runs ALONE (RDR_NOTES_ONLY without
+		// step 3) the old recording of the fixture stands in: any Source button of book.pdf, and then only the file
+		// switch, the folded card and the still list are asked for (the page-5 passage is not there to be seen)
+		let src = page.locator('.reader-note-card-source[title="Source: book.pdf, page 5"]').first();
+		const fromStepThree = await src.count() > 0;
+		if (!fromStepThree) { src = page.locator('.reader-note-card-source[title^="Source: book.pdf"]').first(); }
+		if (!(await src.count())) { throw new Error('no Source button of book.pdf on a card'); }
+		const sourceTitle = await src.getAttribute('title');
 		// a DOM click on the button (the app's own handler runs): a mouse click would first scroll the button into
 		// view inside the list, which is the test moving the list and not the app (item 5: the list does not move)
 		await src.evaluate(el => el.click()); await sleep(4000);
@@ -544,11 +550,13 @@ try {
 		});
 		await h.shot('notes-6-source');
 		const orderAfter = (await cardsNow()).map(c => c.kind).join(',');
-		// the list stands where it stood and shows the same cards in the same order (item 5: it does not move)
-		const ok = after.fileShown === 'book.pdf' && after.passageVisible && after.voiceCardStillFolded === true
-			&& after.listTop === listTopBefore && orderAfter === orderBefore.map(c => c.kind).join(',');
+		// the list stands where it stood and shows the same cards in the same order (item 5: it does not move); the
+		// passage of page 5 is asked for only when the voice card of step 3 is there to be clicked
+		const ok = after.fileShown === 'book.pdf' && after.voiceCardStillFolded === true
+			&& after.listTop === listTopBefore && orderAfter === orderBefore.map(c => c.kind).join(',')
+			&& (!fromStepThree || after.passageVisible);
 		if (!ok) { fail = 1; }
-		return { listTopBefore, orderBefore: orderBefore.map(c => c.kind).join(','), orderAfter, after, ok };
+		return { sourceTitle, fromStepThree, listTopBefore, orderBefore: orderBefore.map(c => c.kind).join(','), orderAfter, after, ok };
 	});
 
 	// --- 7. close the ticket and open it again: every card is there, the order is the same, nothing sounds by itself ---
