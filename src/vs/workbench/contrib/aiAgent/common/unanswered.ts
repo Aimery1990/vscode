@@ -44,7 +44,7 @@ export function allowedAlone(r: IPermissionRequest, windows = isWindows): boolea
 	if (r.kind === 'risk') {
 		return r.ownPush === true && r.push === true && r.tool === RUN_COMMAND;
 	}
-	if (r.limit || r.readOnly || r.closed || r.hit) {
+	if (r.limit || r.readOnly || r.closed || r.hit || r.web) {
 		return false;
 	}
 	if (r.ownApi === true) {

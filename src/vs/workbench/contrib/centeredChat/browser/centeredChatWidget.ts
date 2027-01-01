@@ -50,6 +50,8 @@ import { drawSkillChips, ISkillPickHost, pickSkills, showSkillPicker } from '../
 import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillPlaceOfChat } from '../../skills/common/skillText.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
+import { IWebPagesService } from '../../aiAgent/browser/webPagesService.js';
+import { isWebTool, WEB_GROUP, WEB_TOOL_DEFS, webPromptBlock } from '../../aiAgent/common/webPages.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
 import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
@@ -6772,7 +6774,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				args = prepared.args;
 			}
 			const result: IToolResult & Pick<ICodingToolRun, 'images'> = toolId === READ_SKILL_TOOL ? await this.readSkill(caller.skills, args) : isCodingTool(toolId) || isComponentTool(toolId) || isProjectMapTool(toolId) ? await this.runCentralCodingTool(toolId, args, token, ask, undefined, undefined, caller)
-				: this.isMcpTool(toolId) ? await this.runCentralMcpTool(caller.mcp, toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
+				: isWebTool(toolId) ? await this.runCentralWebTool(toolId, args, token, ask, [...this.typedIn(chatSessionId), extras?.userWords ?? ''].join('\n'), !web)
+					: this.isMcpTool(toolId) ? await this.runCentralMcpTool(caller.mcp, toolId, args, token, ask) : await this.runCentralAskingTool(callId, toolId, args, token, ask, extras?.userWords, this.typedIn(chatSessionId));
 			const toolMsg = typeof result.toolResultMessage === 'string' ? result.toolResultMessage : result.toolResultMessage?.value;
 			const error = result.toolResultError ? (typeof result.toolResultError === 'string' ? result.toolResultError : 'The tool failed.') : undefined;
 			if (outcome && result.images) {
@@ -7870,6 +7873,31 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
+	/** CI-322: the web pages of AnyAgent; undefined in a window without its browser. */
+	private webPages(): IWebPagesService | undefined {
+		try {
+			return this.instantiationService.invokeFunction(a => a.get(IWebPagesService));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** CI-322: a step on a web page. The first one in a chat asks; paying, sending, deleting ... ask every time. */
+	private async runCentralWebTool(toolId: string, args: Record<string, unknown>, token: CancellationToken, ask: ICentralAsk | undefined, userWords: string, inFront = false): Promise<IToolResult> {
+		const pages = this.webPages();
+		if (!pages || !ask) {
+			const no = 'Web pages cannot be used here: nobody can be asked.';
+			return { content: [{ kind: 'text', value: JSON.stringify({ success: false, error: no }) }], toolResultError: no };
+		}
+		const r = await pages.run({ key: `central:${ask.sessionId}`, name: toolId, args, token, asker: 'central', who: 'Agent Central', userWords, inFront, ticked: false, ask: request => this.askInChat(ask, request, token) });
+		ask.onNotRun?.(r.notRun);
+		let error: string | undefined;
+		if (r.isError) {
+			try { error = String(JSON.parse(r.text).error ?? 'The step failed.'); } catch { error = r.text.split('\n', 1)[0] || 'The step failed.'; }
+		}
+		return { content: [{ kind: 'text', value: r.text }], ...(error ? { toolResultError: error } : {}) };
+	}
+
 	/** An MCP tool never goes to the tools service itself: that would run it without a question. */
 	private isMcpTool(toolId: string): boolean {
 		return isMcpToolName(toolId) || this.languageModelToolsService.getTool(toolId)?.source.type === 'mcp';
@@ -8102,6 +8130,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			if (runningId) {
 				this.runningAnswers.delete(runningId);
+				void this.webPages()?.end(`central:${runningId}`);
 			}
 		}
 	}
@@ -8133,12 +8162,15 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const ownTools = (think.tools ? this.chatToolData() : []).map(slimAgentTool);
 		// CI-310: and those of the user's MCP servers (none: everything below is as without them)
 		const mcp = think.tools ? await this.centralMcpTools(cancellationTokenSource.token) : undefined;
+		// CI-322: a web page in AnyAgent; its tools are sent from the start when this chat has one or one is on the screen
+		const webPages = think.tools ? this.webPages() : undefined;
+		const webAtStart = !!webPages && (webPages.hasPage(`central:${options.chatSessionId}`) || (!web && webPages.isPageOnScreen()));
 		// CI-210: the skills picked for this chat, and the tool that reads them
 		const asks = new AskQueue();
 		if (skills) {
 			await this.askForSkills(skills, options, asks, shown, think.tools);
 		}
-		const allTools = [...ownTools, ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? []];
+		const allTools = [...ownTools, ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? [], ...webPages ? WEB_TOOL_DEFS : []];
 		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used); not
 		// for Quick (no tools, so no anyagent_tool_help either)
 		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
@@ -8148,7 +8180,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		};
 		// CI-223: a chat from AnyAgent Web too (without this window's tab focus)
-		const toolGroups = !think.tools ? undefined : { sent: [...this.centralToolGroupsNow(chatSession?.toolGroups, web), ...mcp?.groupsAtStart(chatSession?.toolGroups) ?? []], onAdded: rememberGroups };
+		const toolGroups = !think.tools ? undefined : { sent: [...this.centralToolGroupsNow(chatSession?.toolGroups, web), ...mcp?.groupsAtStart(chatSession?.toolGroups) ?? [], ...webAtStart ? [WEB_GROUP] : []], onAdded: rememberGroups };
 		// CI-193: which model does what in this answer; anyagent_explore (a helper on the Fast model) only when the model
 		// is chosen automatically, the key has a Fast model and Agent Central may read files (never in AnyAgent Web)
 		const mainProvider = chatLoopProvider(providerId, modelId, apiKey, customUrl);
@@ -8228,7 +8260,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			runTool: (call, token, block, outcome, name, conversation) => {
 				// CI-218: a tool used in this chat keeps its group sent in the chat's next answers
 				const mcpGroup = mcp?.find(call.name)?.tool.group;
-				rememberGroups(mcpGroup ? [mcpGroup] : groupsOfTools([call.name]));
+				rememberGroups(mcpGroup ? [mcpGroup] : isWebTool(call.name) ? [] : groupsOfTools([call.name]));
 				// (the ids of the model's calls are its own: a call of another chat, or of another answer, can have the same one)
 				return this._runChatToolCall({ worker: name, reader: `${answerKey}/${conversation}`, files, asks, judge, protection, ...(mcp ? { mcp } : {}), ...(skills ? { skills } : {}) }, generateUuid(), call.name, call.args, token, block, web, options.chatSessionId, options.extras, (notes, cards) => { userNotes.push(...notes); if (cards) { modelCards.push(cards); } }, outcome);
 			},
@@ -8253,6 +8285,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 		if (mcp?.prompt) {
 			systemPrompt += `\n\n${mcp.prompt}`;
+		}
+		if (webPages) {
+			systemPrompt += `\n\n${webPromptBlock(webAtStart)}`;
 		}
 		if (skills?.prompt) {
 			systemPrompt += `\n\n${skills.prompt}`;
@@ -8525,6 +8560,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	private async readUnasked(callId: string, toolId: string, args: Record<string, unknown>, token: CancellationToken): Promise<IToolResult> {
 		if (this.isMcpTool(toolId)) {
 			return this.runCentralMcpTool(undefined, toolId, args, token, undefined);
+		}
+		if (isWebTool(toolId)) {
+			return this.runCentralWebTool(toolId, args, token, undefined, '');
 		}
 		const place = await this.centralPlace(toolId, args);
 		const no = place.refused ?? (place.folder ? NOT_IN_A_WORKSPACE : undefined);

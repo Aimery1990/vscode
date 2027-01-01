@@ -170,6 +170,10 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 		return this._getBrowserView(id).onDidKeyCommand;
 	}
 
+	onDynamicDidUserInput(id: string) {
+		return this._getBrowserView(id).onDidUserInput;
+	}
+
 	onDynamicDidChangeTitle(id: string) {
 		return this._getBrowserView(id).onDidChangeTitle;
 	}

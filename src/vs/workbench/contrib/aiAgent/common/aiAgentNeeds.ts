@@ -4,7 +4,7 @@
 
 import { userAllowsPermission } from './userSaid.js';
 import { AI_AGENT_SCOPE_LABELS, AiAgentScope, IAiAgentToolGrant, normalizeToolGrants } from './aiAgentConfig.js';
-import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById } from './aiAgentToolGroups.js';
+import { AI_AGENT_PERMISSIONS, AiAgentPermissionId, DEFAULT_AI_AGENT_PERMISSIONS, normalizePermissions, permissionById, PERSON_ONLY_PERMISSIONS } from './aiAgentToolGroups.js';
 
 /*
  * CI-167 (ANYAG-0744): what an AI Agent card's goal and rules ask it to do, compared with what its ticked permissions
@@ -107,7 +107,9 @@ const PERMISSION_VERBS: Readonly<Record<AiAgentPermissionId, string>> = {
 	// CI-189
 	'memory.read': 'read memory', 'memory.change': 'change memory', 'components.run': 'run components', 'ssh.run': 'run commands on remote computers (SSH)', 'web.request': 'send web requests',
 	// CI-310
-	'mcp.use': 'use MCP tools'
+	'mcp.use': 'use MCP tools',
+	// CI-322
+	'web.use': 'use web pages'
 };
 
 /** "a", "a and b", "a, b and c". */
@@ -272,17 +274,20 @@ export function isLowRiskPermission(id: AiAgentPermissionId): boolean {
 }
 
 /**
- * CI-310: an AI writes the settings of a card (a template, a ticket) without a permission request: "Use MCP tools" that
- * was not ticked before is refused. The error for the AI, or undefined.
+ * CI-310, CI-322: an AI writes the settings of a card (a template, a ticket) without a permission request: "Use MCP
+ * tools" and "Use web pages" that were not ticked before are refused. The error for the AI, or undefined.
  */
-export function mcpTickByAi(given: unknown, before: unknown): string | undefined {
-	const has = (v: unknown): boolean => {
+export function personTickByAi(given: unknown, before: unknown): string | undefined {
+	const has = (v: unknown, id: AiAgentPermissionId): boolean => {
 		if (typeof v === 'string' && v.trim().startsWith('{')) {
-			try { return has(JSON.parse(v)); } catch { return false; }
+			try { return has(JSON.parse(v), id); } catch { return false; }
 		}
-		return !!v && typeof v === 'object' && normalizePermissions((v as Record<string, unknown>).agentTools).includes('mcp.use');
+		return !!v && typeof v === 'object' && normalizePermissions((v as Record<string, unknown>).agentTools).includes(id);
 	};
-	return has(given) && !has(before) ? 'Leave out of agentTools what is for MCP tools: only the user ticks "Use MCP tools", on the card. Without it the card asks the user when it needs an MCP tool.' : undefined;
+	if (has(given, 'web.use') && !has(before, 'web.use')) {
+		return 'Leave out of agentTools what is for web pages: only the user ticks "Use web pages", on the card. Without it the card asks the user when it needs a web page.';
+	}
+	return has(given, 'mcp.use') && !has(before, 'mcp.use') ? 'Leave out of agentTools what is for MCP tools: only the user ticks "Use MCP tools", on the card. Without it the card asks the user when it needs an MCP tool.' : undefined;
 }
 
 /** Who the grant records name for anyagent_edit_workflow. */
@@ -330,6 +335,9 @@ function highRiskReason(id: AiAgentPermissionId): string {
 	if (id === 'mcp.use') {
 		return `"${label}" is ticked only by the user, on the card. Without it the card asks the user when it needs an MCP tool.`;
 	}
+	if (id === 'web.use') {
+		return `"${label}" is ticked only by the user, on the card. Without it the card asks the user when it needs a web page.`;
+	}
 	return ASK_USER_FIRST_PERMISSIONS.includes(id)
 		? `"${label}" is high-risk and the user has not allowed it in this chat: STOP and ask the user in the chat whether this card may ${PERMISSION_VERBS[id]}. When they confirm, go on right away: update_card with this permission and "user_said" (${EXACT_WORDS}).`
 		: `"${label}" is high-risk: the AI ticks it only when the user allowed it in this chat (then give "user_said": ${EXACT_WORDS}). Otherwise explain to the user why the card needs it and ask them to press the button on the card, or to allow it in the chat (then call update_card again with "user_said").`;
@@ -361,8 +369,8 @@ export function grantAiAgentPermissions(card: Record<string, unknown>, options: 
 	const userSaid = (options.userSaid ?? '').replace(/\s+/g, ' ').trim();
 	const youSaid = userSaid ? `you said "${shorten(userSaid, 160)}"` : '';
 	// CI-283: the words count only for a permission they allow by its name; the user's click in the request for the rest
-	// CI-310: "Use MCP tools" is never ticked by an AI (the tools refuse it before anything is asked: mcpTickByAi)
-	const allowedHow = (id: AiAgentPermissionId) => id === 'mcp.use' ? '' : userSaid && userAllowsPermission(userSaid, id) ? youSaid : options.approvedByUser ? 'you allowed it in the permission request' : '';
+	// CI-310, CI-322: these are never ticked by an AI (the tools refuse it before anything is asked: personTickByAi)
+	const allowedHow = (id: AiAgentPermissionId) => PERSON_ONLY_PERMISSIONS.includes(id) ? '' : userSaid && userAllowsPermission(userSaid, id) ? youSaid : options.approvedByUser ? 'you allowed it in the permission request' : '';
 	// CI-196: no permission is guessed from goal words any more; only card type names written as tools (structural)
 	const needs: readonly IAiAgentNeed[] = [];
 	const cardNameNeeds = aiAgentCardNameUses(goal, rules).filter(c => c.permission);

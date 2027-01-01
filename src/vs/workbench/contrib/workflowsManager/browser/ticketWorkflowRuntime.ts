@@ -11,6 +11,7 @@ import { IComponentRunRequest, IComponentRunResult } from '../../aiAgent/browser
 import { IAiRunLimit, ILimitedStart, limitedStart, limitsOfTicketRuns, withLimitNote } from '../../aiAgent/common/aiRunLimit.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IMcpToolsService } from '../../aiAgent/browser/mcpToolsService.js';
+import { IWebPagesService } from '../../aiAgent/browser/webPagesService.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { skillPlaceOfCard, skillPlaceOfNode } from '../../skills/common/skillText.js';
 import { ICodingToolContext } from '../../aiAgent/common/codingTools.js';
@@ -7257,6 +7258,13 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		} catch {
 			mcp = undefined;
 		}
+		// CI-322: web pages in AnyAgent (none in a host without its browser)
+		let web: IWebPagesService | undefined;
+		try {
+			web = this.instantiationService.invokeFunction(a => a.get(IWebPagesService));
+		} catch {
+			web = undefined;
+		}
 		// CI-196: the permission hint of the card is judged by meaning when it runs (cached by the text; never blocks the run)
 		void checkPermissionHint({ credentials: services.credentials, transport: this._aiAgentTransport(), priceOf }, {
 			goal: config.agentGoal, rules: config.agentInstructions, tools: config.agentTools,
@@ -7303,6 +7311,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				persistGrant,
 				allowSkills: async changes => { await this.instantiationService.invokeFunction(a => a.get(ISkillsService)).allow(changes); },
 				...(mcp ? { mcp } : {}),
+				...(web ? { web } : {}),
 				// CI-313: tickets for the problems that are not the task
 				...(wsUri && config.agentOtherProblems !== OTHER_PROBLEMS_OFF ? {
 					otherProblems: this._otherProblemsHost(config.agentOtherProblems, { id: String(field.id || fieldLabel), title: fieldLabel || 'AI Agent' }, wsUri, logPlace?.folder, async folder => {

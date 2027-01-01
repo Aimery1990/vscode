@@ -382,6 +382,8 @@ export interface IBrowserViewModel extends IDisposable {
 	readonly onDidChangeFocus: Event<IBrowserViewFocusEvent>;
 	readonly onDidChangeDevToolsState: Event<IBrowserViewDevToolsStateEvent>;
 	readonly onDidKeyCommand: Event<IBrowserViewKeyDownEvent>;
+	/** CI-322 (AnyAgent): the user (not a program) clicked or pressed a key in the page. */
+	readonly onDidUserInput: Event<void>;
 	readonly onDidChangeTitle: Event<IBrowserViewTitleChangeEvent>;
 	readonly onDidChangeFavicon: Event<IBrowserViewFaviconChangeEvent>;
 	readonly onDidFindInPage: Event<IBrowserViewFindInPageResult>;
@@ -669,6 +671,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 
 	get onDidKeyCommand(): Event<IBrowserViewKeyDownEvent> {
 		return this.browserViewService.onDynamicDidKeyCommand(this.id);
+	}
+
+	get onDidUserInput(): Event<void> {
+		return this.browserViewService.onDynamicDidUserInput(this.id);
 	}
 
 	get onDidChangeTitle(): Event<IBrowserViewTitleChangeEvent> {

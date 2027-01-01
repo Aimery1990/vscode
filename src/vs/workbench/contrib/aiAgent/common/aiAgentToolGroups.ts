@@ -19,7 +19,7 @@
 
 import { AGENT_TOOLS } from './agentToolRegistry.js';
 
-export type AiAgentSubject = 'tickets' | 'templates' | 'workspaces' | 'files' | 'commands' | 'memory' | 'components' | 'ssh' | 'web' | 'mcp';
+export type AiAgentSubject = 'tickets' | 'templates' | 'workspaces' | 'files' | 'commands' | 'memory' | 'components' | 'ssh' | 'web' | 'mcp' | 'pages';
 export type AiAgentAction = 'read' | 'create' | 'change' | 'delete' | 'run' | 'add';
 export type AiAgentPermissionId =
 	| 'tickets.read' | 'tickets.create' | 'tickets.change' | 'tickets.delete' | 'tickets.run'
@@ -30,7 +30,9 @@ export type AiAgentPermissionId =
 	// CI-189: the same abilities as Agent Central: memory, components as tools, SSH, web requests
 	| 'memory.read' | 'memory.change' | 'components.run' | 'ssh.run' | 'web.request'
 	// CI-310: the tools of the MCP servers the user added (mcpTools.ts)
-	| 'mcp.use';
+	| 'mcp.use'
+	// CI-322: a web page that is open in AnyAgent (webPages.ts)
+	| 'web.use';
 
 export interface IAiAgentPermission {
 	readonly id: AiAgentPermissionId;
@@ -141,6 +143,11 @@ const PERMISSION_DEFS: readonly Omit<IAiAgentPermission, 'tools'>[] = [
 	{
 		id: 'mcp.use', subject: 'mcp', action: 'run', label: 'Use MCP tools', changes: true, scoped: false,
 		help: 'The agent can use the tools of the MCP servers you added in Settings. A tool that only reads runs at once; every other tool asks you first.'
+	},
+	// CI-322: like MCP: its tools are not in the tool list, only a person ticks it
+	{
+		id: 'web.use', subject: 'pages', action: 'run', label: 'Use web pages', changes: true, scoped: false,
+		help: 'The agent can open a web page in a tab of AnyAgent and read, click and type there. It asks you every time before it pays, orders, sends, publishes, deletes or changes an account. Passwords and card numbers are typed only by you.'
 	}
 ];
 
@@ -149,8 +156,11 @@ export const AI_AGENT_PERMISSIONS: readonly IAiAgentPermission[] = PERMISSION_DE
 
 export const AI_AGENT_PERMISSION_IDS: readonly AiAgentPermissionId[] = AI_AGENT_PERMISSIONS.map(p => p.id);
 
-/** CI-310: the permissions the AI is told about and may set on a card: not "Use MCP tools", which only a person ticks. */
-export const PERMISSION_IDS_FOR_AI: readonly AiAgentPermissionId[] = AI_AGENT_PERMISSION_IDS.filter(id => id !== 'mcp.use');
+/** CI-310, CI-322: only a person ticks these: the AI is not told about them and cannot set them on a card. */
+export const PERSON_ONLY_PERMISSIONS: readonly AiAgentPermissionId[] = ['mcp.use', 'web.use'];
+
+/** The permissions the AI is told about and may set on a card. */
+export const PERMISSION_IDS_FOR_AI: readonly AiAgentPermissionId[] = AI_AGENT_PERMISSION_IDS.filter(id => !PERSON_ONLY_PERMISSIONS.includes(id));
 
 /**
  * CI-171 (ANYAG-0753): a new AI Agent card may read tickets and templates, create tickets and run tickets and workflows.
@@ -174,7 +184,9 @@ export const AI_AGENT_GRID_ROWS: readonly { readonly subject: AiAgentSubject; re
 	{ subject: 'ssh', label: 'Remote computers (SSH)' },
 	{ subject: 'web', label: 'Web requests' },
 	// CI-310
-	{ subject: 'mcp', label: 'MCP tools' }
+	{ subject: 'mcp', label: 'MCP tools' },
+	// CI-322
+	{ subject: 'pages', label: 'Web pages' }
 ];
 
 /** CI-188: the permissions that let the agent write code (files, commands): they raise the limits (aiAgentLimitsFor). */

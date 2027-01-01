@@ -15,6 +15,7 @@ import { READ_SKILL_TOOL, skillChoiceLabel } from '../../skills/common/skillText
 import type { ISkillQuestion, SkillChoice, SkillChoices } from '../../skills/common/skillsService.js';
 import type { ILimitRequest } from './aiRunLimit.js';
 import { allowedAlone } from './unanswered.js';
+import type { IWebFacts } from './webPages.js';
 
 /*
  * CI-202 (ANYAG-0873): ask and go on. A tool call refused because a permission or a folder is missing does not end the
@@ -88,6 +89,12 @@ export interface IPermissionRequest {
 	/** CI-210 once: the skills it asks about, one answer each. */
 	readonly skills?: readonly ISkillQuestion[];
 	readonly mcp?: { readonly server: string; readonly tool: string; readonly place: string; readonly choice: string; readonly destructive?: boolean; readonly reads?: boolean };
+	/** CI-322: about a web page the AI works on (webPages.ts). */
+	readonly web?: IWebFacts;
+	/** CI-322: instead of the first button one button for each of these (the answer's `choice`); the first is what "once" without a choice means. */
+	readonly choices?: readonly { readonly id: string; readonly label: string; readonly title: string }[];
+	/** CI-322: it asks a person who is there, so it has no countdown. */
+	readonly waitsForUser?: boolean;
 	/** CI-216 protected: what was hit (the window keeps it; never sent to the model). */
 	readonly hit?: { readonly entry: string; readonly path: string; readonly project?: string; readonly builtIn?: string; readonly holds?: boolean; readonly access?: 'read' | 'change'; readonly readOnly?: boolean };
 	/** UI-210: where the call runs, and the programs it would close (for the plain words of the request; never sent to the model). */
@@ -147,6 +154,8 @@ export interface IPermissionAnswer {
 	readonly answer: PermissionAnswerKind;
 	/** CI-210: the answer of each skill (without it `answer` is for all of them: skillChoicesOf). */
 	readonly skills?: SkillChoices;
+	/** CI-322: which of the request's `choices`. */
+	readonly choice?: string;
 	/** CI-217: a protected location: "Read" or "Read and change". */
 	readonly level?: 'read' | 'change';
 	/** CI-217 wait: the entries allowed for this call from "Allow access…" (ids, `<id>:change` for changes). */
@@ -257,7 +266,7 @@ export function permissionActionText(tool: string, args: Readonly<Record<string,
 /** Plain words of a permission for the Always button ("reading files"). */
 const ALWAYS_WORDS: Readonly<Record<string, string>> = {
 	'files.read': 'reading files', 'files.create': 'creating files', 'files.change': 'changing files', 'files.delete': 'deleting files',
-	'commands.run': 'running commands', 'ssh.run': 'SSH components', 'web.request': 'web requests that send data', 'components.run': 'running components', 'mcp.use': 'MCP tools'
+	'commands.run': 'running commands', 'ssh.run': 'SSH components', 'web.request': 'web requests that send data', 'components.run': 'running components', 'mcp.use': 'MCP tools', 'web.use': 'web pages'
 };
 
 /** CI-216: the tools that only read (a folder request of theirs is a read outside the project). */
@@ -836,7 +845,7 @@ export const PAUSED_TEXT = 'Paused. Waiting for your choice.';
  * decided without them). A protected location and the 10 s card bring their own.
  */
 export function withCountdown(r: IPermissionRequest, waitMs: number | undefined): IPermissionRequest {
-	return r.autoAnswerMs !== undefined || !waitMs || r.kind === 'wait' || r.kind === 'protected' ? r : { ...r, autoAnswerMs: waitMs };
+	return r.autoAnswerMs !== undefined || r.waitsForUser || !waitMs || r.kind === 'wait' || r.kind === 'protected' ? r : { ...r, autoAnswerMs: waitMs };
 }
 
 /** Whether a request ends by itself when nobody answers. */

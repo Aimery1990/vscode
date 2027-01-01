@@ -11,6 +11,8 @@ import { onlyReads, ticketOfCall, workspaceOfCall } from './requestActions.js';
 import { protectedPlaceWords } from './agentProtection.js';
 import { ILimitRequest, runsAgainWords } from './aiRunLimit.js';
 import { READ_SKILL_TOOL } from '../../skills/common/skillText.js';
+import type { IWebFacts } from './webPages.js';
+import { WEB_RISKS } from './webRisk.js';
 
 /*
  * UI-210 (ANYAG-1055): a permission request in plain words, the same everywhere (the card, the notification, the chat,
@@ -272,6 +274,19 @@ function limitFacts(limit: ILimitRequest, tool: string): IFacts {
 	}
 }
 
+/** CI-322: a web page the AI works on. */
+function webFacts(r: IPermissionRequest, w: IWebFacts): IFacts {
+	const facts = (title: string, does: readonly string[], level: PlainLevel): IFacts => ({ effects: new Set(), programs: [], blind: false, title, does: [...does], level, places: w.host && !r.choices ? [place('Work on', w.title ? `${w.title} (${w.host})` : w.host)] : [] });
+	const where = r.asker === 'card' ? 'run' : 'chat';
+	switch (w.what) {
+		case 'use': return facts(r.choices ? 'Wants to work on a web page you have open' : `Wants to work on a web page${w.host ? ` of ${w.host}` : ''}`, [`Reads this page, clicks and types there, until this ${where} is over.`, 'It asks before it pays, sends, publishes, deletes or changes an account. You type passwords and card numbers yourself.'], 'care');
+		case 'risk': return facts(`Wants to ${r.action.charAt(0).toLowerCase()}${r.action.slice(1).replace(/ on (?:"|[^"]*$).*$/, '')}`, [WEB_RISKS[w.risk ?? 'send'].says], 'danger');
+		case 'secret': return facts(`Needs you to fill in "${w.element}"`, ['Please type it on the page yourself, then press the button here. The AI cannot see what you type there, and it is not kept.'], 'care');
+		case 'took_over': return facts('Stopped, because you used the page', ['The AI does nothing on the page until you choose.'], 'safe');
+		case 'address': return facts(`Wants to open an address it read on a web page`, ['You did not name this site. An address can carry data to its owner, so check it.', String(argsOf(r).url ?? '')], 'care');
+	}
+}
+
 function toolFacts(r: IPermissionRequest): IFacts {
 	if (r.limit && r.kind !== 'protected') {
 		return limitFacts(r.limit, r.tool);
@@ -294,6 +309,9 @@ function toolFacts(r: IPermissionRequest): IFacts {
 				...r.mcp.reads ? [] : [r.mcp.destructive ? 'The server says that this tool can delete or overwrite things.' : 'The server does not say that this tool only reads, so it may change something.']
 			]
 		};
+	}
+	if (r.web) {
+		return webFacts(r, r.web);
 	}
 	const own = (title: string, does: string, level: PlainLevel, places: IPlainPlace[]): IFacts => ({ effects: new Set(), programs: [], places, blind: false, title, does: [does], level });
 	if (r.kind === 'private') {
@@ -357,6 +375,9 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 		if (r.limit) {
 			return 'It is only for this one time. AnyAgent asks again next time.';
 		}
+		if (r.web && r.web.what !== 'risk') {
+			return r.web.what === 'use' ? `For this ${r.asker === 'card' ? 'run' : 'chat'} only.` : 'It is only for this one time.';
+		}
 		return r.kind === 'confirm' ? 'It is asked again only when the script changes.' : 'AnyAgent asks every time for this.';
 	}
 	switch (r.kind) {
@@ -378,7 +399,7 @@ function coversOf(r: IPermissionRequest, facts: IFacts): string {
 		}
 		case 'permission': {
 			const what: Readonly<Record<string, string>> = {
-				'files.read': 'looking at files', 'files.create': 'making new files', 'files.change': 'changing files', 'files.delete': 'deleting files', 'commands.run': 'running every command', 'ssh.run': 'working on other computers (SSH)', 'web.request': 'sending data to web addresses', 'mcp.use': 'using MCP tools that only read (the others still ask)', 'components.run': 'running components', 'workspaces.read': 'looking at the tickets and templates of all your other workspaces'
+				'files.read': 'looking at files', 'files.create': 'making new files', 'files.change': 'changing files', 'files.delete': 'deleting files', 'commands.run': 'running every command', 'ssh.run': 'working on other computers (SSH)', 'web.request': 'sending data to web addresses', 'mcp.use': 'using MCP tools that only read (the others still ask)', 'web.use': 'working on web pages (paying, sending, publishing, deleting and account changes still ask every time)', 'components.run': 'running components', 'workspaces.read': 'looking at the tickets and templates of all your other workspaces'
 			};
 			const where = r.missing.startsWith('files.') ? ' in the folders it may use' : '';
 			return `"Always allow" covers: ${what[r.missing] ?? `"${r.label ?? r.missing}"`}${where}, not only this time. For ${whom}, until you turn it off in its settings.`;

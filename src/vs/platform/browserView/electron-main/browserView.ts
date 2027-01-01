@@ -91,6 +91,10 @@ export class BrowserView extends Disposable {
 	private readonly _onDidKeyCommand = this._register(new Emitter<IBrowserViewKeyDownEvent>());
 	readonly onDidKeyCommand: Event<IBrowserViewKeyDownEvent> = this._onDidKeyCommand.event;
 
+	/** CI-322 (AnyAgent): the user pressed a mouse button or a key in the page (not a program). */
+	private readonly _onDidUserInput = this._register(new Emitter<void>());
+	readonly onDidUserInput: Event<void> = this._onDidUserInput.event;
+
 	private readonly _onDidChangeTitle = this._register(new Emitter<IBrowserViewTitleChangeEvent>());
 	readonly onDidChangeTitle: Event<IBrowserViewTitleChangeEvent> = this._onDidChangeTitle.event;
 
@@ -489,6 +493,9 @@ export class BrowserView extends Disposable {
 		// Track user gestures for popup blocking logic.
 		// Roughly based on https://html.spec.whatwg.org/multipage/interaction.html#tracking-user-activation.
 		webContents.on('input-event', (_event, input) => {
+			if ((input.type === 'mouseDown' || input.type === 'rawKeyDown' || input.type === 'keyDown' || input.type === 'touchStart') && !this.debugger.isSendingInput) {
+				this._onDidUserInput.fire();
+			}
 			switch (input.type) {
 				case 'rawKeyDown':
 				case 'keyDown':

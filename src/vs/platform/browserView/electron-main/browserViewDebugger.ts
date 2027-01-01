@@ -135,7 +135,16 @@ export class BrowserViewDebugger extends Disposable {
 	 */
 	sendCommandRaw(method: string, params?: unknown, sessionId?: string): Promise<unknown> {
 		this.ensureAttached();
+		// CI-322: while one is under way, an input event of the page is the program's, not the user's (it can come before sendCommand returns)
+		const isInput = method.startsWith('Input.');
+		if (isInput) {
+			this._ownInput++;
+		}
 		const resultPromise = this._electronDebugger.sendCommand(method, params, sessionId);
+		if (isInput) {
+			const done = () => { this._ownInput--; this._ownInputEnd = Date.now(); };
+			resultPromise.then(done, done);
+		}
 
 		// Electron overrides dialog behavior — manually dismiss open dialogs.
 		if (method === 'Page.handleJavaScriptDialog') {
@@ -154,6 +163,13 @@ export class BrowserViewDebugger extends Disposable {
 		this._interceptors.add(interceptor);
 		return toDisposable(() => this._interceptors.delete(interceptor));
 	}
+
+	/** CI-322 (AnyAgent): whether a click or a key sent by a program is under way in the page (its event can come a moment after its reply). */
+	get isSendingInput(): boolean {
+		return this._ownInput > 0 || Date.now() - this._ownInputEnd < 300;
+	}
+	private _ownInput = 0;
+	private _ownInputEnd = 0;
 
 	private ensureAttached(): void {
 		if (this._electronDebugger.isAttached()) {

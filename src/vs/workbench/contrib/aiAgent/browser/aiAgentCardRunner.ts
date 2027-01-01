@@ -50,6 +50,8 @@ import { notFinishedText } from '../common/approachChange.js';
 import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../common/intentPlan.js';
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
+import type { IWebPagesService } from './webPagesService.js';
+import { isWebTool, WEB_GROUP, WEB_TOOL_DEFS, WEB_USE_PERMISSION, webPromptBlock } from '../common/webPages.js';
 import type { ISkillAllowance } from '../../../../platform/skills/common/skills.js';
 import type { ISkillSet } from '../../skills/common/skillsService.js';
 import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF } from '../../skills/common/skillText.js';
@@ -198,6 +200,8 @@ export interface IAiAgentCardDeps {
 	readonly allowSkills?: (changes: readonly ISkillAllowance[]) => Promise<void>;
 	/** CI-310: the tools of the user's MCP servers. Undefined: none here. */
 	readonly mcp?: Pick<IMcpToolsService, 'prepare' | 'run' | 'allowAlways'>;
+	/** CI-322: work on web pages. Undefined: not here. */
+	readonly web?: IWebPagesService;
 	/** CI-313: makes tickets for the problems that are not the task. Undefined: the card does not want them. */
 	readonly otherProblems?: IOtherProblemsHost;
 }
@@ -565,10 +569,16 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const mcpTicked = c.agentTools.includes(MCP_USE_PERMISSION);
 	const mcp = mcpTicked || deps.askPermission ? await deps.mcp?.prepare({ asker: 'card', start: mcpTicked }, live.cts.token) : undefined;
 	tools.push(...mcp?.tools.map(t => t.tool) ?? []);
+	// CI-322: a web page in AnyAgent; a card without "Use web pages" only knows that there is such a group, and its call asks
+	const webTicked = c.agentTools.includes(WEB_USE_PERMISSION);
+	const web = webTicked || deps.askPermission ? deps.web : undefined;
+	if (web) {
+		tools.push(...WEB_TOOL_DEFS);
+	}
 	if (input.skills) {
 		tools.push({ ...READ_SKILL_TOOL_DEF, group: 'core' });
 	}
-	const toolGroups = { sent: [...cardToolGroups(tools, ticked), ...mcpTicked ? mcp?.groupsAtStart() ?? [] : []] };
+	const toolGroups = { sent: [...cardToolGroups(tools, ticked), ...mcpTicked ? mcp?.groupsAtStart() ?? [] : [], ...webTicked && web ? [WEB_GROUP] : []] };
 	if (!c.targetModel?.trim() && c.agentAutoModel) {
 		// CI-193: no model picked on the card: the key's Strong model does the strong work (the Default Model when it
 		// belongs to the key; CI-195: not when the Default Model is a small one like a flash model, then the key's
@@ -627,7 +637,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const ownSystemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-	let systemPrompt = [ownSystemPrompt, mcp?.prompt].filter(Boolean).join('\n\n');
+	let systemPrompt = [ownSystemPrompt, mcp?.prompt, web ? webPromptBlock(webTicked) : ''].filter(Boolean).join('\n\n');
 	// (a round that never got them does not lose them for the next Continue)
 	const pointsId = restore?.id ?? input.resume?.restorePoints;
 	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;
@@ -1680,6 +1690,32 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 				})
 			});
 		};
+		/** CI-322: a step on a web page: it asks on the card for what webRisk.ts names, and for a card without "Use web pages". */
+		const runWeb = async (call: IAgentToolCall, token: CancellationToken): Promise<IAgentToolOutcome> => {
+			if (!web) {
+				return { text: notAllowedToolText(call.name), blocked: notAllowedToolText(call.name), isError: true, notRun: { by: 'setting' } };
+			}
+			sentParameters.set(call.id, call.args);
+			const who = `AI Agent "${input.cardLabel || 'AI Agent'}"`;
+			const grant: GuardGrant = { kind: 'permission', permission: WEB_USE_PERMISSION };
+			const r = await web.run({
+				key: input.cardKey, name: call.name, args: call.args, token, asker: 'card', who, userWords: baseUserMessage, ticked: guardCtx.permissions.includes(WEB_USE_PERMISSION),
+				...(deps.askPermission ? { ask: request => askOnCard(request, token, call.why, turn, placeOf.get(call.id), request.kind === 'permission' ? grant : undefined) } : {}),
+				unticked: {
+					request: () => guardGrantRequest(grant, { id: generateUuid(), key: input.cardKey, who, tool: call.name, args: call.args, error: '' }),
+					allowed: async (request, answer) => {
+						if (answer.answer !== 'once') {
+							await deps.persistGrant?.(request);
+							guardCtx = withGuardGrant(guardCtx, grant);
+						}
+					}
+				}
+			});
+			if (r.secret && call.args.text !== undefined) {
+				sentParameters.set(call.id, { ...call.args, text: '(not kept)' });
+			}
+			return { text: r.text, ...(r.isError ? { isError: true } : {}), ...(r.notRun ? { notRun: r.notRun } : {}) };
+		};
 		const invokeToolOnce = async (call: IAgentToolCall, token: CancellationToken, budget?: IAgentToolBudget): Promise<IAgentToolOutcome> => {
 			// CI-284: how the repositories are set up is noted before the first call
 			await pushRules?.start();
@@ -1716,6 +1752,9 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 			}
 			if (isMcpToolName(call.name)) {
 				return runMcp(call, token);
+			}
+			if (isWebTool(call.name)) {
+				return runWeb(call, token);
 			}
 			const g = await guardCall(call, token);
 			if (!g.ok) {
@@ -2396,6 +2435,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			}, lastThinking?.());
 		});
 		live.job?.dispose();
+		void deps.web?.end(input.cardKey);
 		aiAgentLiveRuns.finish(input.cardKey, record ?? emptyRecord('error', 'The run ended unexpectedly.', startedAt));
 		cts.dispose();
 	}

@@ -23,7 +23,7 @@ import { findStatusOption } from '../../common/ticketStatusPicker.js';
 import { isSubWorkflowTicketType } from '../../../customModules/common/subWorkflowType.js';
 import { escapeRegExpCharacters } from '../../../../../base/common/strings.js';
 import { TicketWorklogStorage } from '../ticketWorklogStorage.js';
-import { mcpTickByAi } from '../../../aiAgent/common/aiAgentNeeds.js';
+import { personTickByAi } from '../../../aiAgent/common/aiAgentNeeds.js';
 import { IAiRunLimit, limitedStart } from '../../../aiAgent/common/aiRunLimit.js';
 import { IOldRunProtection } from '../../../aiAgent/browser/oldRunProtection.js';
 import { isChangeOfRun, mayHoldRunRecord } from '../../../aiAgent/common/oldRunRecords.js';
@@ -3998,7 +3998,7 @@ export function checkCustomFieldValue(field: Pick<ICustomField, 'label' | 'id' |
 	const name = `Card '${field.label || field.id}' (${field.type})`;
 	// CI-176: AI Agent limits an AI writes below the defaults are raised to them unless the user asked (user_said)
 	if (field.type === 'ai_agent') {
-		const mcpTick = mcpTickByAi(value, limits?.stored);
+		const mcpTick = personTickByAi(value, limits?.stored);
 		if (mcpTick) {
 			throw new Error(`${name}: ${mcpTick}`);
 		}
