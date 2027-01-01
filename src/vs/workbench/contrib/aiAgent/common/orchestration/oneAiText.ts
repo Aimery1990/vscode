@@ -784,6 +784,11 @@ function commandsText(commands: ReadonlyMap<number, ICommandRead>): string {
 	}).join('\n\n');
 }
 
+/** AI-132: a suspicion is told by what must not happen: where what has to come out belongs, the fault itself may stand. */
+const mustText = (c: ILookCase) => c.suspect
+	? `   Must not happen: ${oneLine(c.suspect, 900)}\n   The situation he says it happens in: ${c.text}`
+	: `   Must come out${c.asBefore ? ', the same as before' : ''}: ${c.text}`;
+const MUST_NOT = (ids: readonly string[]) => `Somebody suspected a fault in ${ids.join(', ')}. Such a case is right when what was printed shows that what must not happen did not happen there. It is "other" when it did happen, also when the situation is worded as if that had to be so.`;
 const COMPARE_AT_ONCE = 5;
 const ONLY_BY_ITSELF = (no: number) => `AnyAgent did not run it on the files as they were before the work. Whether command ${no} ran them itself is asked at the end.`;
 /** A case whose command ran without the old files, as far as AnyAgent knows: what it printed, all that was said of it, and which files are other ones now. */
@@ -802,11 +807,12 @@ export function compareRequests(right: IVerdict['right'], list: LookList, printe
 		const isOnlyNow = o.hasOld && !!c.asBefore && all.every(t => t.before === undefined);
 		const own = isOnlyNow && by?.no !== undefined && o.commandOf?.(by.no) ? by.no : undefined;
 		const tries = [...all.map(t => printedText(t, own !== undefined && t.no === own ? ` by command ${own}` : '')), ...(isOnlyNow ? [own !== undefined ? ONLY_BY_ITSELF(own) : 'Nobody ran it on the files as they were before the work.'] : [])].join('\n   Then again. ');
-		return { id, own, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n   Must come out${c.asBefore ? ', the same as before' : ''}: ${c.text}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
+		return { id, own, text: `${id}\n   Asked for: ${oneLine(point.point, 300)}\n${mustText(c)}${tries ? `\n   ${tries}` : ''}\n   He says he saw: ${seen || '(nothing was said)'}` };
 	});
 	const groups = Math.ceil(all.length / COMPARE_AT_ONCE);
 	return Array.from({ length: groups }, (_, i) => all.slice(Math.floor(all.length * i / groups), Math.floor(all.length * (i + 1) / groups))).map(group => {
 		const own = group.filter(c => c.own !== undefined);
+		const suspected = group.map(c => c.id).filter(id => list.caseOf(id)!.case.suspect);
 		return {
 			ids: group.map(c => c.id),
 			own: new Map(own.map(c => {
@@ -818,6 +824,7 @@ export function compareRequests(right: IVerdict['right'], list: LookList, printe
 				section('THE CHANGED FILES', cutMiddle(o.changed.join(', '), LIMITS.did) || 'None.'),
 				section('THE COMMANDS', commandsText(new Map(own.map(c => [c.own!, o.commandOf!(c.own!)!])))),
 				section('THE CASES', group.map(c => c.text).join('\n')),
+				suspected.length ? MUST_NOT(suspected) : '',
 				own.length ? BOTH_LINES(own.map(c => c.id)) : '',
 				o.language ? `Write "why" in ${o.language}: the user reads it.` : ''
 			].filter(x => x).join('\n\n')
@@ -898,7 +905,7 @@ Go through the changes place by place, and look up in the project what you need:
 2. Whom does it reach beside those it is meant for: other callers, other parts of the program, other moments? Does something change for them that nobody asked for? When it does, go through the old code of that place for them, branch by branch: when it was given nothing, when what it asked failed, when there was more than one. Each situation in which something else comes out for them now is a fault of its own, with an example of its own: who corrects the work puts right only the situations you name.
 3. What becomes of data and settings that were saved before this change, and do not have what is new?
 A fault is something that comes out wrong for somebody. You can name the situation, and the lines that make it go wrong, and you have followed them to their end. The situation can happen in this project as it is: its own code, whoever uses it, or its saved data lead there, and you say which. A value that nothing here ever gives is no fault. No guesses, no style, no wishes, no missing tests, nothing that was the same before the change. Most works have none.
-Reply with JSON only: {"faults":[{"must":"<the situation, and what has to come out in it, as one short example>","from":"<what leads there in this project: the file and line that gives such a value, what its user does, or the saved file it is in>","what":"<what comes out instead, and why: the file, the line, and what the code does there>"}]}, the worst first, at most 5. When there is none: {"faults":[]}. In a text write ' for a quotation mark.`;
+Reply with JSON only: {"faults":[{"must":"<the situation, and what has to come out in it when all is well, as one short example; what goes wrong never stands here, it belongs in what>","from":"<what leads there in this project: the file and line that gives such a value, what its user does, or the saved file it is in>","what":"<what comes out instead, and why: the file, the line, and what the code does there>"}]}, the worst first, at most 5. When there is none: {"faults":[]}. In a text write ' for a quotation mark.`;
 
 export interface ISuspect { readonly must: string; /** What leads there in this project. */ readonly from: string; readonly what: string }
 
@@ -920,15 +927,17 @@ export function readSuspects(reply: string): readonly ISuspect[] | undefined {
 export const suspectsNote = (suspects: readonly ISuspect[]) => suspects.length ? `Suspected by whoever read the changes: ${suspects.map((s, i) => `${i + 1}) ${oneLine(s.must, 300)} He says: ${oneLine(s.what, 600)}`).join(' ')}` : 'Whoever read the changes suspects nothing.';
 
 /**
- * What the look reads of them. Each is a case of its list. (AI-121. Seen in a test run: told in between, it put the suspicion
+ * What the look reads of them. Each is a case of its list. (AI-132. Seen in two real runs: he had written the fault itself
+ * where what has to come out belongs. The check was told that what comes out as the case says is right, saw the fault, and
+ * called it right. So what goes wrong decides, and not how the situation is worded.) (AI-121. Seen in a test run: told in between, it put the suspicion
  * off, and never came back to it. It was the fault.)
  * `isBefore`: it has not replied yet. (Seen in real runs: asked this in between, it answered this alone, and left out every case
  * of its list. The rest was asked once more, and cost a minute and a half.)
  */
 export function suspectsText(suspects: readonly (ISuspect & { readonly id: string })[], isBefore = false): string {
 	return `Somebody who read the changes, and tried nothing, thinks that this goes wrong. Each is a case of your list from now on:
-${suspects.map(s => `- ${s.id} ${s.must}\n  He says: ${s.what}\n  What leads there: ${s.from}`).join('\n')}
-He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives, once and in the shortest way that shows it. When something else comes out, it is "wrong", also when that was meant so, unless the words of the request ask for it. When it comes out as the case says, it is "right". Both need the line that shows it. When nothing here leads there, it is "not_tried", and "why" says so. When it has the same cause as another case that you call wrong, its "what" can be only: same as, and the number of that case. It still needs its own line, and its own "proof" that tries this place: each place is put right and tried again by itself.${isBefore ? '\nThis does not end the check. Go on with the list. You reply once, when you are through with all of it.' : ''}`;
+${suspects.map(s => `- ${s.id} He says this goes wrong: ${s.what}\n  The situation: ${s.must}\n  What leads there: ${s.from}`).join('\n')}
+He can be mistaken. Find out for each whether this project really leads there, and what happens then: try it with what the project itself gives, once and in the shortest way that shows it. What counts is whether what he says goes wrong really happens, however he worded the situation (at times he wrote there what goes wrong, and not what has to come out). When it happens, or something else comes out wrong there, it is "wrong", also when that was meant so, unless the words of the request ask for it. When it does not happen, and what is right comes out, it is "right". Both need the line that shows it. When nothing here leads there, it is "not_tried", and "why" says so. When it has the same cause as another case that you call wrong, its "what" can be only: same as, and the number of that case. It still needs its own line, and its own "proof" that tries this place: each place is put right and tried again by itself.${isBefore ? '\nThis does not end the check. Go on with the list. You reply once, when you are through with all of it.' : ''}`;
 }
 /** He names only other cases: "same as 7.3 and 7.4". */
 const ONLY_SAME = /^\W*(?:the )?same (?:fault )?as\b(?:[\W\d]|\b(?:and|cases?)\b)*$/i;

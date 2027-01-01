@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { againRequest, bothOutputs, compareRequests, findingsMessage, ICommandRead, isCode, laterVerdict, LookList, placeOf, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
+import { againRequest, bothOutputs, compareRequests, findingsMessage, ICommandRead, isCode, laterVerdict, LookList, placeOf, pointsOfChanges, printedOf, readAgain, readCompared, readStillWrong, readVerdict, suspectsText, verdictAgain, withoutVerdict } from '../../../common/orchestration/oneAiText.js';
 
 const listOf = (...points: { point: string; cases: string[] }[]) => {
 	const list = new LookList();
@@ -112,6 +112,18 @@ suite('AI-66 the list and the verdict of the look', () => {
 		const groups = compareRequests(v.right, list, new Map(), { message: 'Make it red', known: [], changed: [], hasOld: false });
 		assert.deepStrictEqual([groups.length, groups.flatMap(g => [...g.text.matchAll(/^(1\.\d+)$/gm)].map(m => m[1])), groups.flatMap(g => g.ids)], [6, list.ids(), list.ids()]);
 		assert.deepStrictEqual(compareRequests(new Map(), list, new Map(), { message: 'Make it red', known: [], changed: [], hasOld: false }), []);
+	});
+
+	test('AI-132: a suspicion is told by what must not happen, however the situation is worded', () => {
+		const list = listOf({ point: 'The list stays where it was scrolled to', cases: ['It stays there'] });
+		const { id } = list.suspect({ must: 'The list is pulled back after a new card', from: 'list.ts:5', what: 'It jumps to 280: list.ts:9 scrolls for 6 seconds' });
+		const texts = (ids: readonly string[]) => compareRequests(new Map(ids.map(x => [x, 'seen'])), list, new Map(), { message: 'Keep the place', known: [], changed: [], hasOld: false })[0].text;
+		const text = texts(['1.1', id]);
+		assert.match(text, /1\.1\n.*\n {3}Must come out: It stays there/);
+		assert.ok(text.includes(`Must not happen: It jumps to 280: list.ts:9 scrolls for 6 seconds\n   The situation he says it happens in: The list is pulled back after a new card`), text);
+		assert.ok(!text.includes('Must come out: The list is pulled back') && text.includes(`suspected a fault in ${id}.`), text);
+		assert.ok(!texts(['1.1']).includes('suspected a fault'));
+		assert.match(suspectsText([{ id, must: 'The list is pulled back', from: 'list.ts:5', what: 'It jumps to 280' }]), /He says this goes wrong: It jumps to 280\n {2}The situation: The list is pulled back\n/);
 	});
 
 	test('what has to be as before is marked in the list, and counts only when both outputs were seen', () => {

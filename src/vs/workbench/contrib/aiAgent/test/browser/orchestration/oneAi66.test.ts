@@ -976,7 +976,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		const r = await fine.run(runOneAi);
 		assert.match(fine.readBy('faults'), /=== THE REQUEST[^]*-blue[^]*\+red/);
 		const told = [0, 1, 2, 3].map(n => fine.readBy('look', n)).filter(t => /tried nothing, thinks that this goes wrong/.test(t));
-		assert.match(told[0], /Each is a case of your list from now on:\n- 2\.1 b\.txt is not there: nothing is written\n  He says: a\.js:1 writes it all the same\n  What leads there: a new folder has no b\.txt\n[^]*\nThis does not end the check\. Go on with the list\./);
+		assert.match(told[0], /Each is a case of your list from now on:\n- 2\.1 He says this goes wrong: a\.js:1 writes it all the same\n  The situation: b\.txt is not there: nothing is written\n  What leads there: a new folder has no b\.txt\n[^]*\nThis does not end the check\. Go on with the list\./);
 		assert.doesNotMatch(told[0], /a guess/);
 		assert.deepStrictEqual([r.finalText, r.stopReason, fine.count('faults'), fine.count('compare'), fine.count('T1'), fine.store.job.requirements.map(x => x.title)], ['It is red now.', 'done', 1, 1, 2, ['Make it red']]);
 		assert.deepStrictEqual([r.notices, fine.store.events.flatMap(e => e.e === 'note' && e.progress ? [e.text] : [])], [[REST_WAS_READ], ['Suspected by whoever read the changes: 1) b.txt is not there: nothing is written He says: a.js:1 writes it all the same', 'Suspected, and not found wrong: b.txt is not there: nothing is written (seen: shown for 2.1)']]);
@@ -1058,7 +1058,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			faults: async () => { for (let i = 0; i < 200 && !compared; i++) { await new Promise(done => setTimeout(done, 1)); } return { faults: compared ? [{ must: 'x', from: 'y', what: 'z' }] : [] }; }
 		});
 		const r = await b.run(runOneAi);
-		assert.match(b.readBy('look', 1), /- 2\.1 x\n  He says: z/);
+		assert.match(b.readBy('look', 1), /- 2\.1 He says this goes wrong: z\n  The situation: x\n/);
 		assert.deepStrictEqual([r.stopReason, r.finalText, b.count('look'), b.count('compare')], ['done', 'It is red now.', 2, 2]);
 	});
 
@@ -1109,7 +1109,7 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			work: { T1: [act(write('a.js', 'green')), say('It is red now.'), act(write('a.js', 'red'), write('b.txt', 'here')), say('It is red.')] }
 		});
 		const r = await b.run(runOneAi);
-		assert.match(b.readBy('look', 1), /- 2\.1 x\n/);
+		assert.match(b.readBy('look', 1), /- 2\.1 He says this goes wrong: z\n  The situation: x\n/);
 		assert.match(b.readBy('T1', 2), /It says green[^]*has a\.js red[^]*It is written[^]*has b\.txt here/);
 		assert.deepStrictEqual([r.stopReason, r.finalText], ['done', 'It is red.']);
 	});
