@@ -20,12 +20,16 @@ import { IEditorService } from '../../../../workbench/services/editor/common/edi
 import { EntityDetailEditorInput } from '../../workspacesExplorer/browser/entityDetailEditorInput.js';
 import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
 import { IAgentCredentialService } from '../../agentsManager/common/agentsManager.js';
+// DEMOW-0159 card 6 (A): the protected-location check the program already has (Settings > Workspace Permissions)
+import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
 import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNotesConversionService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { withTicketAttachmentChange } from '../../workspacesExplorer/browser/ticketAttachmentIntegrity.js';
 import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentView.js';
+import { openPdfDocument } from './media/pdfjsLoader.js';
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
+import { makeReaderMaterialProvider } from './readerMaterial.js';
 import { ReaderTts } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
 import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName } from '../common/reader.js';
@@ -163,6 +167,9 @@ export class ReaderWidget extends Disposable {
 	/** DEMOW-0159 (the scroll-to-top fix): the time of the last wheel / touch / key step of the user, so a scroll
 	 *  event right after one is known to be the user's own and is never pulled back. */
 	private lastUserScrollAt = 0;
+	/** DEMOW-0159 card 6 (A): the code of this ticket's workspace, read once for the protected-location check (undefined
+	 *  until it is known, and undefined when the card has no workspace root to read it from). */
+	private readerWorkspaceCode: string | undefined;
 
 	constructor(parent: HTMLElement, options: IReaderWidgetOptions, value: IReaderCardValue = {}) {
 		super();
@@ -272,6 +279,18 @@ export class ReaderWidget extends Disposable {
 			instantiationService: options.instantiationService,
 			// DEMOW-0159 (items 3 and 4): this card keeps ONE chat conversation under its own key
 			key: this.cardId,
+			// DEMOW-0159 (the chat understands the material): the chat of this card knows the file the document shows
+			// now and the pages around it, and can search or read the whole file with its reader_material tool. Only
+			// this ticket's own attachments/ folder is read: nothing outside the card goes into a question.
+			material: () => makeReaderMaterialProvider({
+				position: () => this.documentView.materialPosition(),
+				read: async name => (await options.fileService.readFile(URI.joinPath(options.ticketFolder, 'attachments', name))).value.buffer,
+				kindOf: readerKindForFileName,
+				pdf: openPdfDocument,
+				// DEMOW-0159 card 6 (A): a file in a protected location the user has not allowed sends no text with the
+				// question and its reader_material tool reads nothing of it (the one plain sentence is said instead)
+				isProtected: name => this.isFileProtected(name)
+			}),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
 		this.tts = new ReaderTts({
@@ -603,6 +622,31 @@ export class ReaderWidget extends Disposable {
 		const uri = URI.joinPath(this.options.ticketFolder, 'attachments', name);
 		this.updateValue({ fileName: name, kind, filePath: uri.toString() });
 		await this.documentView.open(uri, name, { page: this.value.page, zoom: this.value.zoom });
+		// DEMOW-0159 (the chat understands the material): the document shows the new file now, so the material chip of
+		// the card's chat names it (updateValue above ran before the file was open and still named the old one)
+		this.chatHostWidget.refreshMaterial();
+	}
+
+	/**
+	 * DEMOW-0159 card 6 (A): true when a file of this ticket is in a protected location the user has not allowed. The check
+	 * is the one the program already has (`IAgentPermissionsService.protectedHit`, the Settings > Workspace Permissions
+	 * entries and the built-in locations): a grant of the user on that location makes it not protected, so a file the user
+	 * allowed goes with the question as before. A card without the service treats the file as not protected.
+	 * The call carries this workspace the same way the program's own runs do, so the user's grants are found: the workspace
+	 * folder as the allowed folder (a grant of "a project folder" then covers the file when its project holds it) and the
+	 * workspace code (a grant of "a workspace" covers it). Without them the project of a path is unknown and neither a
+	 * workspace nor a project grant of the user would match.
+	 */
+	private async isFileProtected(name: string): Promise<boolean> {
+		try {
+			const service = this.options.instantiationService.invokeFunction(accessor => accessor.get(IAgentPermissionsService));
+			const root = this.options.workspaceRoot ?? this.options.ticketFolder;
+			this.readerWorkspaceCode ??= await this.options.workspacesExplorerService.resolveWorkspaceCode(root);
+			const hit = await service.protectedHit(URI.joinPath(this.options.ticketFolder, 'attachments', name).fsPath, [root.fsPath], 'reader', undefined, 'read', this.readerWorkspaceCode);
+			return !!hit;
+		} catch {
+			return false;
+		}
 	}
 
 	/** The right-click menu of a selection (Ask AI / Make note / Read aloud / Make ticket...). */
@@ -741,6 +785,9 @@ export class ReaderWidget extends Disposable {
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {
 		this.value = { ...this.value, ...patch };
+		// DEMOW-0159 (the chat understands the material): the document moved (another PDF page, a saved zoom), so the
+		// material chip of the card's chat names the place the user is looking at now
+		this.chatHostWidget.refreshMaterial();
 		// DEMOW-0147 (fix 2): remember where the card stands before this save re-draws the page, so the scroll fix
 		// can put the card back; the place is held for READER_PAGE_KEEP_MS after the save.
 		this.rememberCardPlace();

@@ -131,6 +131,8 @@ import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.j
 import { PROTECTED_NOT_RECORDED } from '../../aiAgent/common/protectedRecord.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+// DEMOW-0159 card 6: the Reader card's Full width button hides and shows the window's parts (side bar, auxiliary bar)
+import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
@@ -1435,6 +1437,9 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	private readonly _cardCleanups = new Map<HTMLElement, Array<() => void>>();
 	/** DEMOW-0159: the Reader widget of each Reader card of this page, so a card filled again drops its old one. */
 	private readonly _readerWidgets = new WeakMap<HTMLElement, ReaderWidget>();
+	/** DEMOW-0159 card 6: what the window looked like before a Reader card went full width (undefined: not full width).
+	 *  Only for the Reader cards of this page and only while they are wide: the user's own settings are never changed. */
+	private _readerFullWidth: { readonly sidebar: boolean; readonly auxiliary: boolean; readonly attributes: boolean } | undefined;
 	/** UI-264: a changed card that was in use is still to be drawn. */
 	private _isCardPutOff = false;
 	/** Values changed on both sides that the person was told about, until the page shows them (told once). */
@@ -2379,6 +2384,9 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		this._isComponentToolboxOpen = false;
 		this._freestyleSchema = undefined;
 		this._freestyleComponentFrames.clear();
+		// DEMOW-0159 card 6: another ticket (or none) is shown now: the window goes back to how it was before a Reader card
+		// went full width, so the next ticket opens at the normal width.
+		this._restoreReaderFullWidth();
 		this._syncComponentToolbox();
 		this._accessGate.reset();
 		super.clearInput();
@@ -2389,6 +2397,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			clearTimeout(this._externalRunReloadTimer);
 			this._externalRunReloadTimer = undefined;
 		}
+		// DEMOW-0159 card 6: the ticket is closed: the window goes back to how it was before its Reader card went full width
+		this._restoreReaderFullWidth();
 		this._saveFolds();
 		this._stopSounds();
 		this._shownSummary?.dispose();
@@ -5537,6 +5547,15 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				e.preventDefault();
 				e.stopPropagation();
 				await this.pasteTicketFromJson(pasteJsonBtn);
+				return;
+			}
+
+			// 0.0048 DEMOW-0159 card 6: the Full width / Restore panels button of a Reader card
+			const readerFullWidthBtn = target.closest('.reader-full-width-btn') as HTMLElement | null;
+			if (readerFullWidthBtn) {
+				e.preventDefault();
+				e.stopPropagation();
+				this._toggleReaderFullWidth(readerFullWidthBtn.closest('.reader-primitive-card') as HTMLElement | null ?? readerFullWidthBtn);
 				return;
 			}
 
@@ -16419,6 +16438,101 @@ ${rawErr}
 		// CI-109: the shared quiet save (merged with the file, recorded as the page's own write)
 		await this._persistCustomFieldQuietly(fieldKey, JSON.stringify(mediaData));
 	}
+
+	/**
+	 * DEMOW-0159 card 6: the Reader card takes the whole width of the window. First press: the primary side bar (Workspaces,
+	 * Explorer, ...), the auxiliary bar (AnyAgent, Quick Notes, ...) and this ticket's Attributes column go away, so the
+	 * Reader card fills the room between them; the cards above and below it, their order and the bottom panel stay. Second
+	 * press: the parts that were open come back with their width and their content, the parts that were closed stay closed,
+	 * and a part the user opened while the card was wide stays open. The user's own settings are never written here, the
+	 * page being read (its page / its line) and the card itself stay on screen, and nothing of the chat or of a reading is
+	 * rebuilt - only the layout of the window changes.
+	 */
+	private _toggleReaderFullWidth(card: HTMLElement): void {
+		const layout = this._workbenchLayout();
+		if (!this._readerFullWidth) {
+			this._readerFullWidth = {
+				sidebar: !!layout?.isVisible(Parts.SIDEBAR_PART),
+				auxiliary: !!layout?.isVisible(Parts.AUXILIARYBAR_PART),
+				attributes: !this._isAttributesCollapsed
+			};
+			if (this._readerFullWidth.sidebar) { layout?.setPartHidden(true, Parts.SIDEBAR_PART); }
+			if (this._readerFullWidth.auxiliary) { layout?.setPartHidden(true, Parts.AUXILIARYBAR_PART); }
+			this._setReaderAttributesCollapsed(true);
+		} else {
+			const before = this._readerFullWidth;
+			this._readerFullWidth = undefined;
+			// only the parts that were open before are put back; a part the user opened meanwhile stays open
+			if (before.sidebar && !layout?.isVisible(Parts.SIDEBAR_PART)) { layout?.setPartHidden(false, Parts.SIDEBAR_PART); }
+			if (before.auxiliary && !layout?.isVisible(Parts.AUXILIARYBAR_PART)) { layout?.setPartHidden(false, Parts.AUXILIARYBAR_PART); }
+			if (before.attributes && this._isAttributesCollapsed) { this._setReaderAttributesCollapsed(false); }
+		}
+		this._syncReaderFullWidthButtons();
+		// the page being read and the card stay in sight (a scroll only when the card is out of view)
+		try {
+			card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		} catch { /* an old browser without the option: the card stays where it is */ }
+	}
+
+	/** DEMOW-0159 card 6: puts the parts of this page back the way they were before a Reader card went full width (a
+	 *  ticket closed or another one shown while the card was wide). Nothing to do when the card is not wide. */
+	private _restoreReaderFullWidth(): void {
+		if (!this._readerFullWidth) {
+			return;
+		}
+		this._toggleReaderFullWidth(this._pageParts.readerPrimitiveCards?.[0] as HTMLElement ?? this._rootEl ?? mainWindow.document.body);
+	}
+
+	/** The workbench layout service of this window (undefined in a stand-in that has none). */
+	private _workbenchLayout(): IWorkbenchLayoutService | undefined {
+		try {
+			return this._instantiationService.invokeFunction(accessor => accessor.get(IWorkbenchLayoutService));
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** DEMOW-0159 card 6: folds or opens this ticket's Attributes column for the full width of a Reader card. The look is
+	 *  the one of the Attributes button of the page; the user's own choice (localStorage) is NOT written here. */
+	private _setReaderAttributesCollapsed(collapsed: boolean): void {
+		this._isAttributesCollapsed = collapsed;
+		if (!this._container) {
+			return;
+		}
+		const layoutEl = this._pageParts.layoutContainer as HTMLElement | null;
+		layoutEl?.classList.toggle('attributes-collapsed', collapsed);
+		const headerToggleBtn = this._pageParts.entityDetailToggleAttributesBtn as HTMLElement | null;
+		if (headerToggleBtn) {
+			headerToggleBtn.title = collapsed ? 'Show Attributes Panel' : 'Hide Attributes Panel';
+			headerToggleBtn.style.background = collapsed ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.06)';
+			headerToggleBtn.style.borderColor = collapsed ? 'rgba(56, 189, 248, 0.4)' : 'rgba(255, 255, 255, 0.1)';
+			headerToggleBtn.style.color = collapsed ? '#38bdf8' : 'var(--vscode-foreground)';
+		}
+	}
+
+	/** DEMOW-0159 card 6: the Full width button of every Reader card of this page shows the icon and the words of the state
+	 *  it is in now ("Full width" / a full-screen icon, "Restore panels" / a normal-screen icon). */
+	private _syncReaderFullWidthButtons(): void {
+		if (!this._container) {
+			return;
+		}
+		const wide = !!this._readerFullWidth;
+		const icon = wide ? Codicon.screenNormal : Codicon.screenFull;
+		const title = wide ? 'Restore panels' : 'Full width';
+		// DEMOW-0159 card 6: the Full width buttons are built with dom.ts `$` (no selector query), kept in a list while
+		// the page is drawn, so the icon and the words of the state can be set on every one of them.
+		for (const btn of this._readerFullWidthButtons ?? []) {
+			btn.title = title;
+			btn.setAttribute('aria-label', title);
+			const glyph = btn.children[0];
+			if (glyph) {
+				glyph.className = ThemeIcon.asClassName(icon);
+			}
+		}
+	}
+
+	/** DEMOW-0159 card 6: the Full width buttons of the Reader cards of this page (built with dom.ts `$`). */
+	private _readerFullWidthButtons: HTMLButtonElement[] | undefined;
 
 	/** UI-178 Reader: each reader card mounts a ReaderWidget (document left, notes and chat right). */
 	private async _hydrateReaderPrimitiveCards(): Promise<void> {
@@ -28049,6 +28163,15 @@ ${rawErr}
 					const readerCardMenuBtn = this._componentSettingsMenuItem(readerCardFieldId)
 						? accIconButton(Codicon.ellipsis, 'More actions', { 'data-field-id': readerCardFieldId }, 'acc-card-menu-btn')
 						: undefined;
+					// DEMOW-0159 card 6: the Full width button of this Reader card, right beside the "..." button (it does not
+					// cover it and does not move it): "Full width" while the card is normal, "Restore panels" while it is wide.
+					// Built with dom.ts `$` (the page's own way of making elements, no selector query); the list of them is
+					// kept so the icon and the words of the state can be set on every one of them (_syncReaderFullWidthButtons).
+					const wide = !!this._readerFullWidth;
+					const readerFullWidthBtn = $<HTMLButtonElement>('button.acc-icon-btn.reader-full-width-btn', {
+						type: 'button', title: wide ? 'Restore panels' : 'Full width', 'aria-label': wide ? 'Restore panels' : 'Full width', 'data-reader-full-width': textOf(rawKey)
+					}, $('span' + ThemeIcon.asCSSSelector(wide ? Codicon.screenNormal : Codicon.screenFull)));
+					this._readerFullWidthButtons = [...(this._readerFullWidthButtons ?? []), readerFullWidthBtn];
 					customFieldsContent.push(part(['sectionCards', 'readerPrimitiveCards'], withParts(() => $('div', { class: `section-card custom-property-card reader-primitive-card${stepCardClass}`, 'data-field-id': textOf(fieldItem.id || ''), 'data-field-label': textOf(k), 'data-field-type': 'reader', 'data-field-key': textOf(rawKey), 'data-reader-json': textOf(stringifyReaderCardValue(readerValue)), style: 'background: rgba(56, 189, 248, 0.04); border: 1px solid rgba(56, 189, 248, 0.22); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-height: 560px;' },
 						part('sectionTitle', withParts(() => $('div.section-title', undefined,
 							$('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: wrap;' },
@@ -28059,6 +28182,7 @@ ${rawErr}
 							),
 							$('div', { style: 'flex: 1;' }),
 							...stepBadge(),
+							readerFullWidthBtn,
 							...(readerCardMenuBtn ? [readerCardMenuBtn] : [])
 						))),
 						part(['customFieldView', 'customFieldViews', 'readerCardMountHost'], $('div.reader-card-mount', { style: 'flex: 1; min-height: 480px; display: flex; flex-direction: column;' }))

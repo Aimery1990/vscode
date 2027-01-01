@@ -203,10 +203,24 @@ function pickNodes(root: unknown, selector: string): HTMLElement[] {
 		if (list && typeof list.contains === 'function' && list.contains(wanted)) { classes.add(wanted); }
 		return classes.has(wanted);
 	};
+	// The children of one node: a stand-in element keeps a real array, a real DOM node keeps an HTMLCollection
+	// (`children`) or a NodeList (`childNodes`) — array-like but not an array. Under the project's browser runner (Electron)
+	// the view builds real DOM, so only reading `children` as an array found nothing and every case looked for a page
+	// element that was there all along. Array-like collections are read through `Array.from` here.
+	const childrenOf = (node: Record<string, unknown>): readonly unknown[] => {
+		for (const key of ['children', 'childNodes'] as const) {
+			const list = node[key];
+			if (Array.isArray(list)) { return list; }
+			if (list && typeof list === 'object' && typeof (list as { length?: unknown }).length === 'number') {
+				return Array.from(list as ArrayLike<unknown>);
+			}
+		}
+		return [];
+	};
 	const walk = (node: unknown): void => {
 		if (!node || typeof node !== 'object') { return; }
 		const n = node as Record<string, unknown>;
-		const children = Array.isArray(n['children']) ? n['children'] : (Array.isArray(n['childNodes']) ? n['childNodes'] : []);
+		const children = childrenOf(n);
 		for (const child of children) {
 			if (!child || typeof child !== 'object') { continue; }
 			const c = child as Record<string, unknown>;
