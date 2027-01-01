@@ -775,8 +775,8 @@ export class CenteredChatWidget extends Disposable {
 	private readonly answerMaterial = new Map<string, IReaderMaterialSend>();
 	/** DEMOW-0159: the last material of this chat (a call that has no chat id still finds the file to search or read). */
 	private lastMaterial: IReaderMaterialSend | undefined;
-	/** DEMOW-0162: the material notices already written in this widget: the one sentence of a chat session is written in the first answer that shows it, not again in every answer of the session. */
-	private readonly materialNoticeShown = new Set<string>();
+	/** DEMOW-0162: the material notices already written per chat session: the one sentence is written in the first answer of the session that shows it, not again in every answer. deleteSession clears it with the chat. */
+	private readonly materialNoticeShown = new Map<string, Set<string>>();
 	private historyDropdown: HTMLElement | undefined;
 	/** UI-127: the header's History button (shows "open" while the dropdown is open) */
 	private historyBtn: HTMLElement | undefined;
@@ -4798,6 +4798,8 @@ export class CenteredChatWidget extends Disposable {
 				console.error(`Failed to delete the saved images of chat ${sessionId}`);
 			}
 		});
+		// DEMOW-0162: the notice memory of this chat goes with it (like answerSkills, answerMaterial and runningAnswers)
+		this.materialNoticeShown.delete(sessionId);
 		if (this.currentSessionId === sessionId) {
 			// UI-131: the chat used last takes its place
 			const saved = sessionsByRecentUse(this.sessions);
@@ -8198,17 +8200,22 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const material = await this.readerMaterialFor(options.chatSessionId);
 		// DEMOW-0162: the sentence goes at the start of the answer, once per chat session (the second question of a
 		// session does not get it again) and only when the model really answers: a model that cannot be reached leaves
-		// no sentence in the answer block. It is written with the first text of the answer, on whatever path writes it.
+		// no sentence in the answer block. It is written with the first text the model writes; the skill lines of
+		// askForSkills (shown before the model is called) reach the chat but are not the answer's first words.
 		const notice = material?.notice;
-		const noticeKey = options.chatSessionId ? `${options.chatSessionId}\u0000${notice}` : undefined;
-		let noticePending = !!notice && !(noticeKey !== undefined && this.materialNoticeShown.has(noticeKey));
+		const noticeSession = options.chatSessionId;
+		let noticePending = !!notice && !(noticeSession !== undefined && this.materialNoticeShown.get(noticeSession)?.has(notice));
+		// true while askForSkills writes its lines (they are shown, but they are not the model's answer)
+		let writingSkillLines = false;
 		// UI-185: the text shown so far (whether the answer has words after its last tool call)
 		const shown = new AgentCentralAnswerText(text => {
-			if (noticePending) {
-				// the first text of this answer: the model answered, so the sentence goes in front of it
+			if (notice && noticePending && !writingSkillLines) {
+				// the first text the model writes: it answered, so the sentence goes in front of it
 				noticePending = false;
-				if (noticeKey !== undefined) {
-					this.materialNoticeShown.add(noticeKey);
+				if (noticeSession !== undefined) {
+					const notices = this.materialNoticeShown.get(noticeSession) ?? new Set<string>();
+					this.materialNoticeShown.set(noticeSession, notices);
+					notices.add(notice);
 				}
 				noticePlace?.write(`${notice}\n\n`); // this writes again through the callback: the newer text reaches the chat
 				return; // the text handed here is the one without the sentence: the newer one already went out
@@ -8243,7 +8250,14 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// CI-210: the skills picked for this chat, and the tool that reads them
 		const asks = new AskQueue();
 		if (skills) {
-			await this.askForSkills(skills, options, asks, shown, think.tools);
+			// DEMOW-0162: the skill lines are shown before the model is called; they must not take the notice's place
+			// as the first words of the answer (a model that then cannot be reached leaves no notice in the block)
+			writingSkillLines = true;
+			try {
+				await this.askForSkills(skills, options, asks, shown, think.tools);
+			} finally {
+				writingSkillLines = false;
+			}
 		}
 		// DEMOW-0159: a material adds its one tool (search the whole file, read the pages it names); no material, no tool
 		const allTools = [...ownTools, ...(material ? [{ ...READER_MATERIAL_TOOL_DEF, group: 'core' }] : []), ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? []];
