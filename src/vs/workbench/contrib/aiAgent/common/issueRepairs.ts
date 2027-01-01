@@ -9,7 +9,8 @@ import type { AnswerLanguage } from './answerLanguage.js';
 import type { IMadeProblem, IOtherProblem, IOtherProblemsRecord, IProblemFinder } from './otherProblems.js';
 
 /*
- * CI-321: "Fix new issues automatically": the issues an AI Agent card found (their tickets: otherProblems.ts) are repaired
+ * CI-321: "Fix new issues automatically": the issues an AI Agent card brought with its work (their tickets: otherProblems.ts;
+ * AI-139: one that was there before only gets its ticket, and a person decides) are repaired
  * one after another when its run is over. The ticket whose card found the first ones keeps the list, so what waits is known
  * also after AnyAgent was closed. Only the rules are here; workflowsManager/browser/issueRepairRunner.ts does the work.
  */
