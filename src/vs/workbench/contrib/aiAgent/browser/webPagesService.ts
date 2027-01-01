@@ -18,7 +18,7 @@ import {
 	webAddressRequest, webRiskRequest, webSecretRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
 import { HIDE_ARROW, READ_ELEMENT, READ_SECRETS, SHOW_ARROW, STEPS } from '../common/webPageScripts.js';
-import { dialogRiskOf, IWebElementFacts, WebRisk, webRiskOf } from '../common/webRisk.js';
+import { dialogRiskOf, IWebElementFacts, riskOfAddress, WebRisk, webRiskOf } from '../common/webRisk.js';
 import { permissionRequests } from './permissionRequests.js';
 
 export const IWebPagesService = createDecorator<IWebPagesService>('anyagentWebPagesService');
@@ -258,6 +258,13 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 					return no;
 				}
 			}
+			const risk = riskOfAddress(url.href);
+			if (risk) {
+				const no = await refused(webRiskRequest(base(), risk, { title: '', url: url.href }, `Open ${url.href.slice(0, 200)}`, url.href));
+				if (no) {
+					return no;
+				}
+			}
 			const id = now && !work.ofUser.has(now) ? now : await this.newTab(work, !!call.inFront);
 			await this.follow(call.key, work, id);
 			return this.act(call, work, id, STEPS.open, url.href);
@@ -368,7 +375,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 			// (the page can have changed while the question was open)
 			const after = await this.playwright.invokeFunctionRaw<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key).catch(() => undefined);
-			if (!after || after.url !== facts.url || after.names.join('\n') !== facts.names.join('\n')) {
+			if (!after || after.url !== facts.url || after.goes !== facts.goes || after.names.join('\n') !== facts.names.join('\n')) {
 				return failed(`Not done: the page changed while the question was open. Read it again with ${WEB_READ_TOOL}.`);
 			}
 		}

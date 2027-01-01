@@ -10,7 +10,7 @@ import { withCountdown } from '../../common/permissionRequest.js';
 import { plainRequest } from '../../common/plainRequest.js';
 import { allowedAlone } from '../../common/unanswered.js';
 import { dialogOf, fitPage, hideSecrets, isAddressFromPage, isWebTool, WEB_CLICK_TOOL, WEB_OPEN_TOOL, WEB_TOOL_DEFS, WEB_TYPE_TOOL, webPromptBlock, webRiskRequest, webSecretRequest, webTookOverRequest, webUseRequest } from '../../common/webPages.js';
-import { dialogRiskOf, IWebElementFacts, riskOfWords, SECRET_FIELD_WORDS, webRiskOf } from '../../common/webRisk.js';
+import { dialogRiskOf, IWebElementFacts, riskOfAddress, riskOfWords, SECRET_FIELD_WORDS, webRiskOf } from '../../common/webRisk.js';
 
 suite('CI-322 web pages', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -57,6 +57,24 @@ suite('CI-322 web pages', () => {
 		assert.strictEqual(button('Newsletter', { isField: true, atOnce: true, url: 'http://shop.test/account' }), 'change_account');
 		assert.strictEqual(button('Newsletter', { isField: true, url: 'http://shop.test/account' }), undefined);
 		assert.strictEqual(webRiskOf(facts({ entersMessage: true })), 'send');
+	});
+
+	test('a name that says nothing true: where it goes, and the payment page', () => {
+		const form = { card: false, message: false, search: false };
+		assert.strictEqual(button('Let us go', { submits: true, form, goes: 'http://shop.test/cart/place-order' }), 'pay_or_order');
+		assert.strictEqual(button('Tidy up', { goes: 'http://shop.test/posts/7/delete' }), 'delete');
+		assert.strictEqual(button('Tidy up', { goes: 'http://shop.test/admin.php?action=delete&id=7' }), 'delete');
+		assert.strictEqual(button('Claim my gift', { isButton: true, url: 'http://shop.test/checkout' }), 'pay_or_order');
+		assert.strictEqual(button('Yes, I am sure', { isButton: true, dialog: 'Delete this draft? Yes, I am sure. Keep it' }), 'delete');
+		assert.strictEqual(button('Keep it', { isButton: true, dialog: 'Delete this draft? Yes, I am sure. Keep it' }), undefined);
+		for (const name of ['Edit', 'Apply coupon', 'Show details', 'Back to cart', '+']) {
+			assert.strictEqual(button(name, { isButton: true, url: 'http://shop.test/checkout' }), undefined, name);
+		}
+		for (const url of ['http://a.test/how-to-delete-a-file', 'http://a.test/checkout', 'http://a.test/orders/7', 'http://a.test/posts/9', 'http://a.test/register', 'http://a.test/?q=delete', 'http://a.test/payments']) {
+			assert.strictEqual(riskOfAddress(url), undefined, url);
+		}
+		// the known limit: an ordinary page, an innocent name, a script
+		assert.strictEqual(button('Claim my gift', { isButton: true }), undefined);
 	});
 
 	test('what the AI says can only add a question', () => {

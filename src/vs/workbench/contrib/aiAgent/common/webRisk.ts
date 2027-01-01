@@ -11,10 +11,11 @@
  *
  * 1. the words of the button (its own name on the page, also in other languages) and of the message box or dialog,
  * 2. what the AI itself says the step does (`does`, `element`),
- * 3. how the page is built: a form with a card number, a message field, a settings page.
+ * 3. how the page is built: a form with a card number, a message field, a settings page, a payment page, and the address
+ *    a form or a link goes to ("/cart/place-order", "?action=delete").
  *
- * The words only make AnyAgent ask more often. A step without any sign runs, so a page with misleading names can get past
- * this: that is a known limit, not a promise.
+ * The words only make AnyAgent ask more often. A step without any sign runs: a button with a misleading name on an ordinary
+ * page, whose script orders or deletes, gets past this. That is a known limit, not a promise.
  */
 
 export type WebRisk = 'pay_or_order' | 'delete' | 'publish' | 'send' | 'change_account';
@@ -77,6 +78,29 @@ const PAY_PLACE = /check-?out|payment|billing|purchase|place.?order|kasse|zahlun
 // allow-any-unicode-next-line
 const ACCOUNT_PLACE = /(?:^|[/\s._-])(?:my-?)?(?:account|settings|profile|preferences|security|privacy|konto|einstellungen|compte|paramètres|cuenta|ajustes|configuración|perfil)(?:$|[/\s._?#-])|账户|帳戶|账号|設定|设置|个人资料|アカウント|계정|설정/i;
 
+/** ... names like "Yes, I am sure": then the text of the dialog counts. */
+const YES_LIKE = /^(?:ok(?:ay)?|yes|sure|confirm|continue|proceed|go ahead|do it|i am sure|i[\'\u2019]m sure)\b(?!.*\b(?:shopping|browsing|reading|editing)\b)/i;
+/** Buttons of a payment page that do not pay, although their name has no sign; every other one asks. */
+const NOT_PAYING = /^(?:show|hide|view|see|read|more|less|edit|change|back|previous|close|cancel|open|menu|search|apply|add|help|copy|print|expand|collapse|increase|decrease|select|choose|sign in|log ?in|keep|no\b|[-+x\u00d7\u2212]$)/i;
+
+/** What an address does, by its parts ("/order/42/cancel-order") and by "action=delete": whole parts only, "/how-to-delete-a-file" is an article. */
+const OBJECT = '(?:[-_]?(?:my|the|all|now|it|account|user|profile|order|orders|subscription|membership|booking|item|items|post|comment|review|message|mail|email|file|photo|address|payment|purchase))*';
+const ADDRESS: readonly (readonly [WebRisk, RegExp])[] = [
+	['pay_or_order', new RegExp(`^(?:pay|buy|purchase|place[-_]?order|(?:create|submit|confirm|complete|finish)[-_]?(?:order|payment|purchase|booking)|subscribe|donate|charge|transfer|withdraw)${OBJECT}$`, 'i')],
+	['delete', new RegExp(`^(?:delete|remove|destroy|erase|deactivate|unsubscribe|cancel[-_]?(?:order|subscription|membership|booking|account))${OBJECT}$`, 'i')],
+	['publish', new RegExp(`^(?:publish|(?:post|add|create|submit)[-_]?(?:comment|review|post))${OBJECT}$`, 'i')],
+	['send', new RegExp(`^(?:send|reply|invite)${OBJECT}$`, 'i')]
+];
+
+export function riskOfAddress(address: string): WebRisk | undefined {
+	const url = URL.parse(address);
+	if (!url) {
+		return undefined;
+	}
+	const parts = [...url.pathname.split('/').map(p => p.replace(/\.(?:php|aspx?|jsp|do|html?)$/i, '')), ...['action', 'do', 'op', 'cmd'].map(k => url.searchParams.get(k) ?? '')];
+	return ADDRESS.find(([, re]) => parts.some(p => re.test(p)))?.[0];
+}
+
 /** What the page says about the element a step is for (webPageScripts.ts reads it). */
 export interface IWebElementFacts {
 	/** A field that is written into, chosen from or ticked: clicking it changes nothing on the web site. */
@@ -88,6 +112,10 @@ export interface IWebElementFacts {
 	/** It works at once, without a button that sends it (a switch). */
 	readonly atOnce?: boolean;
 	readonly form?: { readonly card: boolean; readonly message: boolean; readonly search: boolean };
+	/** A button, not a link that only opens a page. */
+	readonly isButton?: boolean;
+	/** The address of the form it sends, or of the link it is. */
+	readonly goes?: string;
 	/** Enter in a message field that is in no form. */
 	readonly entersMessage?: boolean;
 	/** The text of the dialog it is in. */
@@ -112,19 +140,22 @@ export function webRiskOf(f: IWebElementFacts, ai: { readonly does?: string; rea
 	if (named && !(named === 'send' && f.form?.search)) {
 		return named;
 	}
+	const goes = f.goes && !f.form?.search ? riskOfAddress(f.goes) : undefined;
+	if (goes) {
+		return goes;
+	}
 	if (f.form?.card) {
 		return 'pay_or_order';
 	}
 	const generic = f.names.every(n => GENERIC.test(n.trim()));
-	if (generic) {
-		// "Yes" in "Delete this address?"; a "Continue" of the payment page; "Save" of the settings
-		const around = f.dialog ? riskOfWords(f.dialog) : undefined;
-		if (around) {
-			return around;
-		}
-		if (PAY_PLACE.test(path) || PAY_PLACE.test(f.heading)) {
-			return 'pay_or_order';
-		}
+	// "Yes" in "Delete this address?"
+	const around = f.dialog && (generic || f.names.some(n => YES_LIKE.test(n.trim()))) ? riskOfWords(f.dialog) : undefined;
+	if (around) {
+		return around;
+	}
+	// a "Continue" of the payment page, and every button there whose name does not say that it is harmless
+	if ((generic || ((f.submits || f.isButton) && !f.form?.search && !f.names.some(n => NOT_PAYING.test(n.trim())))) && (PAY_PLACE.test(path) || PAY_PLACE.test(f.heading))) {
+		return 'pay_or_order';
 	}
 	if (f.entersMessage || (f.submits && f.form?.message)) {
 		return 'send';

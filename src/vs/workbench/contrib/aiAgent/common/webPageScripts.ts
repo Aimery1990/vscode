@@ -73,18 +73,22 @@ export const READ_ELEMENT = `async (page, sel, key) => {
 		} : undefined;
 		const dialogEl = t.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]');
 		const namesOf = e => { const own = cut(e.innerText || e.textContent, 400); return [...labelOf(e), ...(e.tagName === 'INPUT' ? [cut(e.value, 120)] : []), ...Array.from(e.querySelectorAll('img[alt],svg[aria-label],svg title')).slice(0, 3).map(i => cut(i.getAttribute('alt') || i.getAttribute('aria-label') || i.textContent, 80)), ...(own.length <= 120 || e.matches('button,a,[role=button]') ? [own.slice(0, 160)] : [])].filter(Boolean); };
+		const address = a => { try { return a ? new URL(a, document.baseURI).href : undefined; } catch { return undefined; } };
+		const sentTo = b => form && form.getAttribute('method') !== 'dialog' ? address((b && b.getAttribute('formaction')) || form.getAttribute('action')) : undefined;
 		const common = { secret: isSecret, field, form: facts, dialog: dialogEl ? cut(dialogEl.innerText, 500) : undefined, heading, url };
 		if (typed && key === 'Enter') {
 			// Enter in a field sends its form: the same as its button
 			if (el.tagName === 'TEXTAREA' || el.isContentEditable) { return { ...common, isField: false, names: [], submits: false, entersMessage: !el.closest('form') || !button }; }
-			return form ? { ...common, isField: false, names: button ? namesOf(button) : [], submits: true } : { ...common, isField: false, names: labelOf(el), submits: false, form: undefined };
+			return form ? { ...common, isField: false, names: button ? namesOf(button) : [], submits: true, goes: sentTo(button) } : { ...common, isField: false, names: labelOf(el), submits: false, form: undefined };
 		}
 		const type = t.tagName === 'INPUT' ? t.type : '';
 		const ticks = type === 'checkbox' || type === 'radio' || ['switch', 'checkbox', 'radio'].includes(t.getAttribute('role'));
 		const isField = typed || isText(t) || t.tagName === 'SELECT' || t.tagName === 'OPTION' || ticks;
 		const names = namesOf(t);
 		if (key && key !== 'Enter' && key !== 'Space') { return { ...common, isField: true, names, submits: false }; }
-		return { ...common, isField, atOnce: ticks && !button, names, submits: isSubmit(t) && !!form };
+		const submits = isSubmit(t) && !!form;
+		const link = t.closest('a[href]');
+		return { ...common, isField, atOnce: ticks && !button, names, submits, isButton: !link && (t.tagName === 'BUTTON' || ['button', 'submit', 'image'].includes(type) || t.getAttribute('role') === 'button'), goes: submits ? sentTo(t) : link ? address(link.getAttribute('href')) : undefined };
 	};
 	if (sel) { return page.locator(sel).evaluate(inPage, key, { timeout: 5000 }); }
 	let frame = page.mainFrame();
