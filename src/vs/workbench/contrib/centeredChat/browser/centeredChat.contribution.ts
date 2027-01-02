@@ -14,6 +14,7 @@ import { registerIcon } from '../../../../platform/theme/common/iconRegistry.js'
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { OPEN_DEFAULT_BROWSER_TAB_COMMAND_ID } from '../common/chatInputShortcuts.js';
 import { CenteredChatWidget, ICenteredChatOpenContext } from './centeredChatWidget.js';
 import './agentCentralToolsDev.contribution.js';
 import './agentFocusService.js';
@@ -43,7 +44,6 @@ import { CENTRAL_CONCURRENT_TASKS_SETTING } from '../common/agentCentralLimits.j
 
 const chatIcon = registerIcon('centered-chat-icon', Codicon.sparkleFilled, localize('chatIcon', 'Icon for centered AI chat central.'));
 const TOGGLE_CENTERED_CHAT_COMMAND_ID = 'workbench.action.chat.toggleCenteredChatPopup';
-const OPEN_DEFAULT_BROWSER_TAB_COMMAND_ID = 'workbench.action.browser.openDefaultTab';
 
 /** CI-161: dev command that returns (and logs) the Agent Central system prompt. */
 export const DEV_SHOW_AGENT_CENTRAL_SYSTEM_PROMPT_COMMAND_ID = 'workbench.action.anyagent.dev.showAgentCentralSystemPrompt';
