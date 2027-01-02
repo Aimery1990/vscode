@@ -171,7 +171,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		// extension's 'microsoft-sovereign-cloud', which never answers unless configured) used to keep every signed-out
 		// start "not certain" until the 30 s timeout: no sign-in screen for 30 s after a start or a sign-out.
 		const ids = KNOWN_PROVIDERS.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
-		let conclusive = this._extensionsRegistered;
+		const allDeclared = this._extensionsRegistered;
+		let conclusive = allDeclared;
 		const unanswered: string[] = [];
 		const answers = ids.map(async providerId => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -205,8 +206,12 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 			// CI-187: why "signed out" is not certain yet (provider ids only); until then no sign-in screen is shown
 			this._logService.info(`[AnyAgentIdentity] not certain yet: ${unanswered.join(', ')}`);
 		}
-		if (!found) {
-			return { identity: undefined, conclusive };
+		// UI-280: while the extensions load, the providers become known one after another: an account of a later provider
+		// (GitHub) is not shown before the earlier ones (Google) could be asked; they ask for another pass
+		const first = found?.providerId;
+		const tooEarly = !allDeclared && !!first && KNOWN_PROVIDERS.slice(0, KNOWN_PROVIDERS.indexOf(first)).some(id => !ids.includes(id));
+		if (!found || tooEarly) {
+			return { identity: undefined, conclusive: conclusive && !tooEarly };
 		}
 		const account: { readonly label: string; readonly email?: string } = found.session.account;
 		const label = account.label || account.email || '';
