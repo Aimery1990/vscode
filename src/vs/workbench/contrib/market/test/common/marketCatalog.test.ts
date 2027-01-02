@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { COMPONENT_SPECS, getAllComponentSpecs } from '../../../customModules/common/componentRegistry.js';
 import { compareComponentLabels } from '../../../customModules/common/componentSort.js';
-import { COMPONENT_TAGS, filterMarketByScope, filterMarketByTag, filterMarketComponents, getMarketComponents, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SCOPES, MARKET_SECTIONS, MARKET_TAGS, marketListEntries } from '../../common/marketCatalog.js';
+import { COMPONENT_TAGS, filterMarketByScope, filterMarketComponents, getMarketComponents, groupMarketEntries, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_GROUPS, MARKET_SCOPES, MARKET_SECTIONS, MARKET_TAGS, marketListEntries } from '../../common/marketCatalog.js';
 import { DEFAULT_INSTALLED_COMPONENTS, MarketInstalledState } from '../../common/marketInstalled.js';
 
 suite('marketCatalog (UI-53)', () => {
@@ -74,16 +74,22 @@ suite('marketCatalog (UI-53)', () => {
 		}
 	});
 
-	test('UI-153: tag filter (AI shows AI Prompt and AI Agent) and search matches tags', () => {
+	test('search matches tags', () => {
 		const all = getMarketComponents();
-		const ai = filterMarketByTag(all, 'AI').map(e => e.type);
-		assert.ok(ai.includes('prompt') && ai.includes('ai_agent'), ai.join(','));
-		assert.ok(!ai.includes('text'));
-		assert.deepStrictEqual(filterMarketByTag(all, 'ai').map(e => e.type), ai, 'case-insensitive');
-		assert.strictEqual(filterMarketByTag(all, undefined).length, all.length);
 		const devops = filterMarketComponents(all, 'devops').map(e => e.type);
 		assert.ok(devops.includes('shell') && devops.includes('ssh') && devops.includes('git'), devops.join(','));
 		assert.ok(filterMarketComponents(all, 'notifications').some(e => e.type === 'http_request'));
+	});
+
+	test('UI-279: every component is under exactly one heading, Education first', () => {
+		const all = getMarketComponents();
+		const groups = groupMarketEntries(all);
+		assert.deepStrictEqual(groups.map(g => g.group), [...MARKET_GROUPS]);
+		assert.deepStrictEqual(groups[0].entries.map(e => e.type).sort(), ['media_player', 'quiz', 'reader', 'tts', 'voice_note']);
+		assert.deepStrictEqual(groups.flatMap(g => g.entries.map(e => e.type)).sort(), all.map(e => e.type).sort());
+		const state = new MarketInstalledState();
+		assert.deepStrictEqual(marketListEntries(all, { scope: 'all', group: 'AI' }, state).map(e => e.type).sort(), ['ai_agent', 'prompt']);
+		assert.deepStrictEqual(groupMarketEntries(marketListEntries(all, { scope: 'all', query: 'ssh terminal' }, state)).map(g => g.group), ['IT Tools'], 'no empty heading');
 	});
 
 	test('UI-153: the switch All / AnyAgent / Installed', () => {
@@ -95,7 +101,7 @@ suite('marketCatalog (UI-53)', () => {
 		assert.strictEqual(filterMarketByScope(all, 'installed', state).length, DEFAULT_INSTALLED_COMPONENTS.length);
 		assert.strictEqual(filterMarketByScope(all, 'anyagent', state).length, all.length);
 		assert.strictEqual(filterMarketByScope(all, 'all', state).length, all.length);
-		const installedAi = marketListEntries(all, { scope: 'installed', tag: 'AI', query: 'agent' }, state).map(e => e.type);
+		const installedAi = marketListEntries(all, { scope: 'installed', group: 'AI', query: 'agent' }, state).map(e => e.type);
 		assert.deepStrictEqual(installedAi, ['ai_agent']);
 	});
 });

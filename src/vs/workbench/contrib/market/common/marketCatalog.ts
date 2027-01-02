@@ -37,8 +37,8 @@ export type IMarketComponentInput = IComponentDetailInput;
 export type IMarketComponentOutput = IComponentDetailOutput;
 
 /**
- * UI-153: Market tags (one word, no slashes). A tag says what an App is used for; an App can have several. The tag
- * filter bar shows them in this order.
+ * UI-153: Market tags (one word, no slashes). A tag says what an App is used for; an App can have several. Tags are
+ * found by the search box and shown on the details page.
  */
 export const MARKET_TAGS = ['AI', 'Tickets', 'Files', 'Web', 'Data', 'DevOps', 'Notifications', 'Testing', 'Documents', 'Input'] as const;
 export type MarketTag = typeof MARKET_TAGS[number];
@@ -92,6 +92,57 @@ export function componentTags(type: string): readonly MarketTag[] {
 	return (COMPONENT_TAGS as Readonly<Record<string, readonly MarketTag[]>>)[type] ?? [];
 }
 
+/**
+ * UI-279: what a component is for. Every component is in exactly one group; the Market list shows the groups in this
+ * order (Education first: the base of the education edition), and the buttons above the list show one group only.
+ */
+export const MARKET_GROUPS = ['Education', 'Basic', 'Tickets', 'AI', 'IT Tools'] as const;
+export type MarketGroup = typeof MARKET_GROUPS[number];
+
+/** UI-279: the group of every component; a new component type does not compile without one. */
+export const COMPONENT_GROUPS: { readonly [T in ComponentType]: MarketGroup } = {
+	reader: 'Education',
+	quiz: 'Education',
+	media_player: 'Education',
+	tts: 'Education',
+	voice_note: 'Education',
+	parameters: 'Basic',
+	output: 'Basic',
+	display: 'Basic',
+	text: 'Basic',
+	textarea: 'Basic',
+	number: 'Basic',
+	select: 'Basic',
+	multiselect: 'Basic',
+	switch: 'Basic',
+	date: 'Basic',
+	time: 'Basic',
+	datetime: 'Basic',
+	date_range: 'Basic',
+	time_range: 'Basic',
+	datetime_range: 'Basic',
+	dynamic_list: 'Basic',
+	attachment: 'Basic',
+	button_group: 'Basic',
+	create_tickets: 'Tickets',
+	run_tickets: 'Tickets',
+	get_outputs: 'Tickets',
+	get_ticket: 'Tickets',
+	get_tickets: 'Tickets',
+	sub_workflow: 'Tickets',
+	prompt: 'AI',
+	ai_agent: 'AI',
+	browser: 'IT Tools',
+	git: 'IT Tools',
+	shell: 'IT Tools',
+	python: 'IT Tools',
+	http_request: 'IT Tools',
+	ssh: 'IT Tools',
+	table: 'IT Tools',
+	schedule: 'IT Tools',
+	check: 'IT Tools'
+};
+
 /** Who publishes an App. Phase 1: everything is AnyAgent's own (organizations come in phase 3). */
 export const MARKET_PUBLISHER_ANYAGENT = 'AnyAgent';
 
@@ -125,6 +176,8 @@ export interface IMarketComponentEntry {
 	/** Publisher (phase 1: always AnyAgent). */
 	readonly publisher: string;
 	readonly tags: readonly MarketTag[];
+	/** UI-279: the heading it stands under in the Market list. */
+	readonly marketGroup: MarketGroup;
 	/** Installed on a new install (design_market.md section 3). */
 	readonly isDefault: boolean;
 	readonly inputs: readonly IMarketComponentInput[];
@@ -146,6 +199,7 @@ function toEntry(spec: IComponentSpec): IMarketComponentEntry {
 		builtIn: true,
 		publisher: MARKET_PUBLISHER_ANYAGENT,
 		tags: componentTags(spec.type),
+		marketGroup: COMPONENT_GROUPS[spec.type],
 		isDefault: (DEFAULT_INSTALLED_COMPONENTS as readonly string[]).includes(spec.type),
 		inputs: componentInputs(spec),
 		outputs: componentOutputs(spec)
@@ -159,7 +213,7 @@ export function getMarketComponents(): IMarketComponentEntry[] {
 
 /**
  * Entries matching a search text (case-insensitive; every word must match the name, type id, description, category,
- * group or a tag, UI-153). An empty query keeps everything.
+ * group, tag or Market group, UI-153 / UI-279). An empty query keeps everything.
  */
 export function filterMarketComponents(entries: readonly IMarketComponentEntry[], query: string): IMarketComponentEntry[] {
 	const words = query.trim().toLowerCase().split(/\s+/).filter(w => !!w);
@@ -167,15 +221,19 @@ export function filterMarketComponents(entries: readonly IMarketComponentEntry[]
 		return [...entries];
 	}
 	return entries.filter(e => {
-		const hay = `${e.name} ${e.type} ${e.description} ${e.category} ${e.group} ${e.tags.join(' ')}`.toLowerCase();
+		const hay = `${e.name} ${e.type} ${e.description} ${e.category} ${e.group} ${e.tags.join(' ')} ${e.marketGroup}`.toLowerCase();
 		return words.every(w => hay.includes(w));
 	});
 }
 
-/** UI-153: entries with the tag (case-insensitive); no tag keeps everything. */
-export function filterMarketByTag(entries: readonly IMarketComponentEntry[], tag: string | undefined): IMarketComponentEntry[] {
-	const want = (tag ?? '').trim().toLowerCase();
-	return want ? entries.filter(e => e.tags.some(t => t.toLowerCase() === want)) : [...entries];
+/** UI-279: entries of one group; no group keeps everything. */
+export function filterMarketByGroup(entries: readonly IMarketComponentEntry[], group: MarketGroup | undefined): IMarketComponentEntry[] {
+	return group ? entries.filter(e => e.marketGroup === group) : [...entries];
+}
+
+/** UI-279: the entries under their headings, in the order of MARKET_GROUPS; a group without entries is left out. */
+export function groupMarketEntries(entries: readonly IMarketComponentEntry[]): { readonly group: MarketGroup; readonly entries: readonly IMarketComponentEntry[] }[] {
+	return MARKET_GROUPS.map(group => ({ group, entries: filterMarketByGroup(entries, group) })).filter(g => g.entries.length > 0);
 }
 
 /** UI-153: entries of a scope of the top switch (All / AnyAgent / Installed). */
@@ -187,7 +245,7 @@ export function filterMarketByScope(entries: readonly IMarketComponentEntry[], s
 	}
 }
 
-/** UI-153: what the Market list shows: scope, then tag, then search text. */
-export function marketListEntries(entries: readonly IMarketComponentEntry[], options: { scope: MarketScope; tag?: string; query?: string }, state: MarketInstalledState): IMarketComponentEntry[] {
-	return filterMarketComponents(filterMarketByTag(filterMarketByScope(entries, options.scope, state), options.tag), options.query ?? '');
+/** UI-153: what the Market list shows: scope, then group (UI-279), then search text. */
+export function marketListEntries(entries: readonly IMarketComponentEntry[], options: { scope: MarketScope; group?: MarketGroup; query?: string }, state: MarketInstalledState): IMarketComponentEntry[] {
+	return filterMarketComponents(filterMarketByGroup(filterMarketByScope(entries, options.scope, state), options.group), options.query ?? '');
 }

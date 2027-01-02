@@ -22,7 +22,7 @@ import { ICustomModule } from '../../entityPersistence/common/entityPersistence.
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { openComponentDetail, openTemplateDetail } from '../../customModules/browser/componentDetailEditorInput.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { getMarketComponents, IMarketComponentEntry, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_SCOPES, MARKET_SECTIONS, MARKET_TAGS, MarketScope, MarketSectionId, marketListEntries } from '../common/marketCatalog.js';
+import { getMarketComponents, groupMarketEntries, IMarketComponentEntry, MARKET_BROWSE_ONLINE_MESSAGE, MARKET_GROUPS, MARKET_SCOPES, MARKET_SECTIONS, MarketGroup, MarketScope, MarketSectionId, marketListEntries } from '../common/marketCatalog.js';
 import { marketInstalledState } from '../common/marketInstalled.js';
 import { IMarketInstallService } from '../common/marketInstallService.js';
 
@@ -33,8 +33,8 @@ import { IMarketInstallService } from '../common/marketInstallService.js';
  * editor tab), Templates (the installed templates, read-only, plus a
  * coming-soon note) and Workflows (a coming-soon note). There is no Tickets section: a ticket is an instance of a
  * template, so tickets are not shared.
- * UI-153: every component is an App: the Components section has the switch All / AnyAgent / Installed, a tag filter
- * bar, and per row the icon, name, one-line description and a Get button or "Installed".
+ * UI-153: every component is an App: the Components section has the switch All / AnyAgent / Installed, a button per
+ * group (UI-279), and per row the icon, name, one-line description and a Get button or "Installed".
  */
 
 export const MARKET_VIEW_ID = 'workbench.view.anyagentMarket.main';
@@ -59,6 +59,8 @@ const STYLE = `
 .anyag-mkt-notice .codicon { font-size: 13px; margin-top: 1px; }
 .anyag-mkt-notice-text { flex: 1 1 auto; }
 .anyag-mkt-section-title { display: flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--vscode-descriptionForeground); margin-top: 2px; }
+.anyag-mkt-group { margin-top: 8px; padding: 0 5px; }
+.anyag-mkt-group:first-child { margin-top: 0; }
 .anyag-mkt-count { font-weight: 400; text-transform: none; letter-spacing: 0; padding: 0 5px; border-radius: 8px; background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); font-size: 9.5px; line-height: 14px; }
 .anyag-mkt-list { display: flex; flex-direction: column; gap: 2px; }
 .anyag-mkt-item { display: flex; flex-direction: row; align-items: center; gap: 6px; border-radius: 4px; padding: 4px 5px; cursor: pointer; min-width: 0; }
@@ -102,9 +104,9 @@ export class MarketView extends ViewPane {
 	private _root: HTMLElement | undefined;
 	private _section: MarketSectionId = 'components';
 	private _query = '';
-	/** UI-153: the top switch (All / AnyAgent / Installed) and the tag filter. */
+	/** UI-153: the top switch (All / AnyAgent / Installed) and the group shown (UI-279). */
 	private _scope: MarketScope = 'all';
-	private _tag: string | undefined;
+	private _group: MarketGroup | undefined;
 	private _revealId: string | undefined;
 	private _showBrowseNotice = false;
 	private readonly _components: readonly IMarketComponentEntry[] = getMarketComponents();
@@ -226,14 +228,14 @@ export class MarketView extends ViewPane {
 			this._render();
 		};
 
-		// UI-153: tag filter bar (one tag at a time; click again to show all)
-		const tags = append(body, $('div.anyag-mkt-tagbar', { role: 'toolbar', 'aria-label': 'Filter by tag' }));
-		for (const tag of MARKET_TAGS) {
-			const pressed = this._tag === tag;
-			const btn = append(tags, $('button.anyag-mkt-tagbtn', { type: 'button', 'data-tag': tag, 'aria-pressed': String(pressed), title: pressed ? `Show every tag again` : `Show only Apps tagged ${tag}` }));
-			btn.textContent = tag;
+		// UI-279: one button per group (click again to show all)
+		const groups = append(body, $('div.anyag-mkt-tagbar', { role: 'toolbar', 'aria-label': 'Show one group' }));
+		for (const group of MARKET_GROUPS) {
+			const pressed = this._group === group;
+			const btn = append(groups, $('button.anyag-mkt-tagbtn', { type: 'button', 'data-group': group, 'aria-pressed': String(pressed), title: pressed ? 'Show every group again' : `Show only ${group}` }));
+			btn.textContent = group;
 			btn.onclick = () => {
-				this._tag = pressed ? undefined : tag;
+				this._group = pressed ? undefined : group;
 				this._render();
 			};
 		}
@@ -260,18 +262,24 @@ export class MarketView extends ViewPane {
 
 	private _drawComponentList(list: HTMLElement): void {
 		const inScope = marketListEntries(this._components, { scope: this._scope }, marketInstalledState);
-		const shown = marketListEntries(this._components, { scope: this._scope, tag: this._tag, query: this._query }, marketInstalledState);
+		const shown = marketListEntries(this._components, { scope: this._scope, group: this._group, query: this._query }, marketInstalledState);
 		if (this._countEl) {
 			this._countEl.textContent = shown.length === inScope.length ? String(shown.length) : `${shown.length} of ${inScope.length}`;
 			this._countEl.title = `${shown.length} shown`;
 		}
 		if (!shown.length) {
-			const filters = [this._tag ? `tag ${this._tag}` : '', this._query.trim() ? `"${this._query.trim()}"` : ''].filter(x => !!x).join(' and ');
+			const filters = [this._group ?? '', this._query.trim() ? `"${this._query.trim()}"` : ''].filter(x => !!x).join(' and ');
 			append(list, $('div.anyag-mkt-empty')).textContent = filters ? `No component matches ${filters}.` : 'No component here yet.';
 			return;
 		}
-		for (const entry of shown) {
-			this._renderComponent(list, entry);
+		// UI-279: a heading per group
+		for (const { group, entries } of groupMarketEntries(shown)) {
+			const heading = append(list, $('div.anyag-mkt-section-title.anyag-mkt-group', { role: 'heading', 'aria-level': '3', 'data-group': group }));
+			append(heading, $('span')).textContent = group;
+			append(heading, $('span.anyag-mkt-count')).textContent = String(entries.length);
+			for (const entry of entries) {
+				this._renderComponent(list, entry);
+			}
 		}
 	}
 
@@ -324,7 +332,7 @@ export class MarketView extends ViewPane {
 	revealComponent(id: string): void {
 		this._section = 'components';
 		this._scope = 'all';
-		this._tag = undefined;
+		this._group = undefined;
 		this._query = '';
 		this._revealId = id;
 		this._render();
