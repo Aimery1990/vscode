@@ -4,7 +4,7 @@
 
 import { IIntentTimeline, stepCallTexts } from './intentPlan.js';
 import { AgentStopReason } from './agentLoop.js';
-import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
+import { explainAiAgentError, formatAiAgentAnswer, formatRunStatusLine, runStartAndEnd, IAiAgentRunRecord, IAiAgentTraceEntry, pickAiAgentRunRecord } from './aiAgentConfig.js';
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { AI_AGENT_CHANGE_GROUPS, IAiAgentChange } from './aiAgentChanges.js';
 import { formatUsageByModel } from './modelRouting.js';
@@ -220,7 +220,7 @@ export function formatAiAgentLog(rec: IAiAgentRunRecord, title?: string, note?: 
 	}
 	// CI-191: the tokens with the cached part, the rounds and the saved progress (as on the card)
 	const usage = aiAgentUsageLines(rec);
-	lines.push(...[usage.tokens, usage.models, usage.rounds, usage.progress].filter((l): l is string => !!l));
+	lines.push(...[runStartAndEnd(rec), usage.tokens, usage.models, usage.rounds, usage.progress].filter((l): l is string => !!l));
 	// UI-174: the answer as the card shows it
 	const answer = formatAiAgentAnswer(rec.output).text;
 	lines.push('', !done && answer ? 'Partial answer:' : 'Answer:', answer || '(no answer)');

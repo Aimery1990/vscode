@@ -41,13 +41,24 @@ suite('CI-152 AI Agent run view', () => {
 		assert.strictEqual(el.querySelector('.ai-agent-copy-answer'), null);
 	});
 
+	test('CI-357: the start is there from the first moment, the end when the run is over, on the same line', () => {
+		const startedAt = new Date(2027, 0, 1, 22, 30, 5);
+		const lastExecuted = new Date(2027, 0, 2, 0, 1, 9).toISOString();
+		const line = (state: Parameters<typeof render>[0]) => render(state).el.querySelector('.ai-agent-run-times')?.textContent;
+		assert.strictEqual(line({ running: true, startedAt: startedAt.getTime(), step: 1, toolCalls: 0, maxSteps: 20, trace: [], notices: [] }), 'Started: 2027-01-01 22:30:05');
+		assert.strictEqual(line({ running: false, maxSteps: 20, trace: [], notices: [], record: { ...doneRecord('x'), lastExecuted, startedAt: startedAt.toISOString() } }), 'Started: 2027-01-01 22:30:05 · Finished: 2027-01-02 00:01:09');
+		// a record from before: its end and how long it took give the start
+		assert.strictEqual(line({ running: false, maxSteps: 20, trace: [], notices: [], record: { ...doneRecord('x'), lastExecuted, startedAt: undefined, durationMs: 69_000 } }), 'Started: 2027-01-02 00:00:00 · Finished: 2027-01-02 00:01:09');
+	});
+
 	test('text answer: shown as text, Copy copies it; usage, changes and collapsed steps below', () => {
 		const { el, copied } = render({ running: false, maxSteps: 20, trace: [], notices: [], record: doneRecord('All done.\nSecond line.') });
 		const box = el.querySelector('.acc-output.ai-agent-answer') as HTMLElement;
 		assert.strictEqual(box.textContent, 'All done.\nSecond line.');
 		assert.ok(!box.classList.contains('ai-agent-answer-json'));
 		assert.strictEqual(el.querySelector('[data-role="ai-agent-stop-pill"]')?.getAttribute('data-stop-reason'), 'done');
-		assert.ok(/2 steps · 1 tool call · 1 s · 120 tokens · fake-model · Executed: /.test(el.querySelector('.ai-agent-status-text')?.textContent || ''));
+		assert.ok(/2 steps · 1 tool call · 1 s · 120 tokens · fake-model$/.test(el.querySelector('.ai-agent-status-text')?.textContent || ''));
+		assert.ok(/^Started: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d · Finished: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(el.querySelector('.ai-agent-run-times')?.textContent || ''));
 		(el.querySelector('.ai-agent-copy-answer') as HTMLButtonElement).click();
 		assert.deepStrictEqual(copied, ['All done.\nSecond line.']);
 		assert.strictEqual(el.querySelector('.ai-agent-change'), null, 'what changed is closed');

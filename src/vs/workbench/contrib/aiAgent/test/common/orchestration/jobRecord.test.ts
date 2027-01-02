@@ -139,7 +139,7 @@ suite('Agent engine: the job in the record and in the saved progress', () => {
 
 	test('an AI may write back every key of a value it read; it is told only the ones it needs', () => {
 		const whole: Required<IAiAgentRunRecord> = {
-			...record(), model: 'm', provider: 'p', usedSettings: 's', error: 'e', changes: [], goalNotReached: true, fullRun: { file: 'f', id: 'i' }, trimmed: true, progress: progress(), round: 2, allRounds: ZERO_TOTALS,
+			...record(), startedAt: '2027-01-01T10:00:00.000Z', model: 'm', provider: 'p', usedSettings: 's', error: 'e', changes: [], goalNotReached: true, fullRun: { file: 'f', id: 'i' }, trimmed: true, progress: progress(), round: 2, allRounds: ZERO_TOTALS,
 			whatWasDone: 'w', wrappedUp: 't', intent: givenUp!, job, protectedLeftOut: true, otherProblems: { tickets: [] }
 		};
 		const value = { agentGoal: 'x', ...whole };

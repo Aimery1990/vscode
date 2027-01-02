@@ -10,6 +10,7 @@ import { PLAN_SYSTEM_PROMPT, REPLAN_SYSTEM_PROMPT } from '../../common/intentPla
 import { STEP_CHECK_SYSTEM_PROMPT } from '../../common/stepCheck.js';
 import { REQUEST_WORDS_SYSTEM_PROMPT } from '../../common/requestWords.js';
 import { COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, READ_PROMPT, STILL_WRONG_PROMPT } from '../../common/orchestration/oneAiText.js';
+import { CHOOSE_PROMPT, RECOUNT_PROMPT } from '../../common/orchestration/recount.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../common/orchestration/rolePrompts.js';
 
 /*
@@ -134,7 +135,7 @@ export const DEFAULT_REPLAN_REPLY: ScriptedReply = { text: '{"decision":"new_app
 
 const ROLE_PROMPTS = {
 	planner: INTAKE_PROMPT, cases: CASES_PROMPT, again: CASES_AGAIN_PROMPT, check: CHECK_PROMPT, judge: JUDGE_PROMPT, condition: CONDITION_PROMPT, accept: ACCEPT_PROMPT, scope: POINTS_PROMPT, points: POINTS_CHECK_PROMPT, writer: WRITER_PROMPT,
-	list: LIST_PROMPT, look: LOOK_HEAD, compare: COMPARE_PROMPT, faults: READ_PROMPT, still: STILL_WRONG_PROMPT
+	list: LIST_PROMPT, look: LOOK_HEAD, compare: COMPARE_PROMPT, faults: READ_PROMPT, still: STILL_WRONG_PROMPT, recount: RECOUNT_PROMPT, choose: CHOOSE_PROMPT
 };
 /** Who is asked: the Planner, the Verifier (it writes the test cases, checks the work, accepts the whole, reads it point by point), the Judge (it decides, says whether a condition holds) or the Writer. AI-66: who writes the list, tries the finished work, reads the changes for faults, compares what was seen, says what is still wrong. */
 export type FakeRole = keyof typeof ROLE_PROMPTS;
@@ -196,7 +197,7 @@ export function usualRoleReply(role: FakeRole, read: string): ScriptedReply {
 		case 'look': return jsonReply({ right: idsIn(sectionOf(read, 'THE LIST'), /^ {3}(\d+\.\d+) /gm).map(n => ({ case: n, seen: 'It is so' })) });
 		case 'compare': return jsonReply({ other: [] });
 		case 'faults': return jsonReply({ faults: [] });
-		case 'still': return jsonReply({ cases: [] });
+		case 'still': case 'recount': case 'choose': return jsonReply({ cases: [] });
 	}
 }
 

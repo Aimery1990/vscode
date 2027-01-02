@@ -14,6 +14,7 @@ import { LEFT_PROMPT } from '../../../common/orchestration/leftFaults.js';
 import { OLDER_PROMPT } from '../../../common/orchestration/olderFaults.js';
 import { AGAIN_PROMPT, COMPARE_PROMPT, LIST_POINTS_TOOL, LIST_PROMPT, LOOK_HEAD, ONE_AI_SUMMARY, READ_PROMPT, SECOND_LOOK, STILL_WRONG_PROMPT, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { OWN_RESULTS_PROMPT } from '../../../common/orchestration/ownResults.js';
+import { CHOOSE_PROMPT, RECOUNT_PROMPT } from '../../../common/orchestration/recount.js';
 import { ACCEPT_PROMPT, CASES_AGAIN_PROMPT, CASES_PROMPT, CHECK_PROMPT, CONDITION_PROMPT, INTAKE_PROMPT, JUDGE_PROMPT, POINTS_CHECK_PROMPT, POINTS_PROMPT, WRITER_PROMPT } from '../../../common/orchestration/rolePrompts.js';
 import { openAiChatBody, ScriptedReply } from '../fakeLlmTransport.js';
 
@@ -74,6 +75,9 @@ export interface IScript {
 	readonly bare?: true;
 	/** AI-83: what the last results of the one who did the work show not to be as asked. */
 	readonly own?: RoleReply;
+	/** AI-125: a case worked out anew from the request, and which of two results it is. */
+	readonly recount?: RoleReply;
+	readonly choose?: RoleReply;
 	/** The turns of the Executor of each task, over all its conversations. */
 	readonly work: Readonly<Record<string, readonly WorkTurn[]>>;
 }
@@ -114,7 +118,7 @@ export function planOf(tasks: readonly Args[], more: Args = {}): object {
 	};
 }
 
-const nameOf = (t: string) => t.includes(SECOND_LOOK) ? 'lookAgain' as const : t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OLDER_PROMPT]: 'older', [LEFT_PROMPT]: 'left', [OWN_RESULTS_PROMPT]: 'own', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
+const nameOf = (t: string) => t.includes(SECOND_LOOK) ? 'lookAgain' as const : t.includes(LOOK_HEAD) ? 'look' as const : ({ [LIST_PROMPT]: 'list', [COMPARE_PROMPT]: 'compare', [READ_PROMPT]: 'faults', [STILL_WRONG_PROMPT]: 'still', [OLDER_PROMPT]: 'older', [LEFT_PROMPT]: 'left', [OWN_RESULTS_PROMPT]: 'own', [RECOUNT_PROMPT]: 'recount', [CHOOSE_PROMPT]: 'choose', [AGAIN_PROMPT]: 'seenAgain', [ONE_AI_SUMMARY.prompt]: 'summary', [INTAKE_PROMPT]: 'planner', [CASES_PROMPT]: 'cases', [CASES_AGAIN_PROMPT]: 'again', [CHECK_PROMPT]: 'check', [JUDGE_PROMPT]: 'judge', [CONDITION_PROMPT]: 'condition', [ACCEPT_PROMPT]: 'accept', [WRITER_PROMPT]: 'writer', [POINTS_PROMPT]: 'scope', [POINTS_CHECK_PROMPT]: 'points' }[t] as Exclude<keyof IScript, 'work' | 'bare'> | undefined);
 export const tool = (name: string): IAgentLoopTool => ({ name, description: name, inputSchema: { type: 'object', properties: {} } });
 
 /** The numbers of the points a call is for. */
@@ -274,6 +278,7 @@ export class EngineBench {
 			case 'older': case 'left': return { things: [] };
 			case 'compare': return { other: [] };
 			case 'own': return { not_as_asked: [] };
+			case 'recount': case 'choose': return { cases: [] };
 			case 'seenAgain': return { not_shown: [] };
 			case 'lookAgain': return { right: [], not_tried: [...user.matchAll(/^ {3}(\d+\.\d+) /gm)].map(m => ({ case: m[1], why: 'nobody says how' })) };
 			case 'faults': return { faults: [] };
