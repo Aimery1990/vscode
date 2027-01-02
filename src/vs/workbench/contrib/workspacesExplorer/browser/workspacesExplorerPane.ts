@@ -62,6 +62,7 @@ import { IEditorService } from '../../../services/editor/common/editorService.js
 import { getGlobalDefaultModel, resolveDefaultModel, resolveDefaultModelId } from '../../agentsManager/common/agentsManager.js';
 import { ttsModelLabel } from '../../customModules/common/ttsCardSettings.js';
 import { EntityDetailEditorInput } from './entityDetailEditorInput.js';
+import { ILearningPage, LearningStart } from './learningStart.js';
 import { EntityDetailEditor } from './entityDetailEditor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { EditorsOrder } from '../../../common/editor.js';
@@ -740,7 +741,49 @@ export class MainWorkspaceViewPane extends ViewPane {
 			addExisting.title = localize('anyagent.workspaces.addExistingWorkspaceTooltip', "Add a workspace folder that already exists to the list (its files are not changed)");
 			addExisting.style.cssText = 'padding: 4px 12px; border: 1px solid var(--vscode-button-border, transparent); border-radius: 4px; cursor: pointer; background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); font-size: 12px;';
 			addExisting.addEventListener('click', () => this.commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID));
+			// UI-285: one click to a page for studying
+			const learn = append(box, $<HTMLButtonElement>('button.anyagent-workspaces-learn'));
+			learn.textContent = localize('anyagent.workspaces.startLearning', "Start Learning");
+			learn.title = localize('anyagent.workspaces.startLearningTooltip', "Make a workspace with a page to read, take quizzes and play audio or video");
+			learn.style.cssText = addExisting.style.cssText;
+			learn.addEventListener('click', async () => {
+				learn.disabled = true;
+				await this.openLearningPage(l => l.start(this.environmentService.userHome));
+				learn.disabled = false;
+			});
 		}
+	}
+
+	/** One page at a time: a second click while it is being made does nothing. */
+	private _openingLearningPage = false;
+
+	/** UI-285: makes (or finds) a learning page and opens it; says what is missing on it or which step failed. */
+	private async openLearningPage(make: (learning: LearningStart) => Promise<ILearningPage>): Promise<void> {
+		if (this._openingLearningPage) {
+			return;
+		}
+		this._openingLearningPage = true;
+		try {
+			const page = await make(this.instantiationService.createInstance(LearningStart));
+			const workspaceKey = this.getCanonicalId(page.workspace);
+			this.expandedWorkspaces.add(workspaceKey);
+			await this.revealWorkspace(page.workspace);
+			await this.editorService.openEditor(new EntityDetailEditorInput(page.ticket, basename(page.ticket)), { pinned: true });
+			if (page.missing.length > 0) {
+				this.notificationService.warn(localize('anyagent.workspaces.learningMissing', "The page opened without {0}, because it could not be installed. You can add it later from the Market.\nOriginal error: {1}", page.missing.map(m => m.name).join(', '), page.missing.map(m => m.error).join('\n')));
+			}
+		} catch (err) {
+			this.notificationService.error(localize('anyagent.workspaces.learningFailed', "The learning page is not ready. {0}", err instanceof Error ? err.message : String(err)));
+		} finally {
+			this._openingLearningPage = false;
+		}
+	}
+
+	/** UI-285: a new learning page in the selected workspace; without any workspace the same as Start Learning. */
+	private async newLearningPage(): Promise<void> {
+		const workspaces = await this.workspacesExplorerService.getWorkspaces();
+		const target = workspaces.find(w => this.getCanonicalId(w.id) === this.selectedWorkspaceId) ?? workspaces.find(w => w.isCurrent) ?? workspaces.at(0);
+		await this.openLearningPage(l => target ? l.newPage(target.uri) : l.start(this.environmentService.userHome));
 	}
 
 	/** The look {@link updateSelectionVisuals} gave an element last. */
@@ -2486,6 +2529,7 @@ export class MainWorkspaceViewPane extends ViewPane {
 				getActions: () => [
 					toAction({ id: 'anyagent.workspaces.create', label: localize('anyagent.workspaces.createWorkspace', "Create Workspace..."), run: () => this.showCreateWorkspaceModal() }),
 					toAction({ id: ADD_EXISTING_WORKSPACE_COMMAND_ID, label: localize('anyagent.workspaces.addExistingWorkspace', "Add Existing Workspace..."), run: () => this.commandService.executeCommand(ADD_EXISTING_WORKSPACE_COMMAND_ID) }),
+					toAction({ id: 'anyagent.workspaces.newLearningPage', label: localize('anyagent.workspaces.newLearningPage', "New Learning Page"), run: () => this.newLearningPage() }),
 					new Separator(),
 					// CI-113: reloads the list and adds the workspaces that scripts / AI agents asked for (request inbox)
 					toAction({ id: REFRESH_WORKSPACES_COMMAND_ID, label: localize('anyagent.workspaces.refreshWorkspaces', "Refresh Workspaces"), run: () => this.commandService.executeCommand(REFRESH_WORKSPACES_COMMAND_ID) })
