@@ -6,8 +6,9 @@
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { Event, MicrotaskEmitter } from '../../../../base/common/event.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { getDomNodePagePosition, IDomNodePagePosition } from '../../../../base/browser/dom.js';
+import { getDomNodePagePosition, IDomNodePagePosition, isHTMLElement } from '../../../../base/browser/dom.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
+import { overlayHostOf } from '../../../browser/overlayHost.js';
 
 export enum BrowserOverlayType {
 	Menu = 'menu',
@@ -74,6 +75,7 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 				childList: true,
 				subtree: true
 			});
+			this.updatePanels();
 			this.updateTrackedElements();
 		},
 		onDidRemoveLastListener: () => {
@@ -95,6 +97,12 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 	private _observerIsConnected: boolean = false;
 	private _shadowRootHostCollection: HTMLCollectionOf<Element>;
 	private _shadowRootObservers = new WeakMap<ShadowRoot, MutationObserver>();
+	/**
+	 * UI-277: what lies directly in the window or its workbench container and is no part of the layout: Settings, Agent Central
+	 * in the middle, dialogs, pickers and menus of AnyAgent. Every one of them, without a list of names: a web page is drawn
+	 * above everything in the window, so it has to give way to all of them.
+	 */
+	private readonly _panels = new Set<HTMLElement>();
 	private _shadowRootOverlayCache = new WeakMap<ShadowRoot, Array<{ element: HTMLElement; type: BrowserOverlayType }>>();
 
 	constructor(
@@ -120,6 +128,9 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 		// Setup structural observer to watch for element additions/removals
 		this._structuralObserver = new targetWindow.MutationObserver((mutations) => {
 			let didRemove = false;
+			if (mutations.some(m => this.isPanelHost(m.target))) {
+				didRemove = this.updatePanels();
+			}
 			for (const mutation of mutations) {
 				for (const node of mutation.removedNodes) {
 					// Clean up element observers
@@ -150,6 +161,51 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 			}
 			this.updateTrackedElements(didRemove);
 		});
+	}
+
+	private isPanelHost(node: Node): boolean {
+		return node === this.targetWindow.document.body || node === overlayHostOf(this.targetWindow);
+	}
+
+	/** Gives whether one came or went. */
+	private updatePanels(): boolean {
+		const body = this.targetWindow.document.body, host = overlayHostOf(this.targetWindow);
+		let changed = false;
+		for (const panel of this._panels) {
+			if (panel.parentElement !== body && panel.parentElement !== host) {
+				this._elementObservers.get(panel)?.disconnect();
+				this._elementObservers.delete(panel);
+				this._overlayRectangles.delete(panel);
+				this._panels.delete(panel);
+				changed = true;
+			}
+		}
+		for (const child of [...body.children, ...(host === body ? [] : host.children)]) {
+			// eslint-disable-next-line no-restricted-syntax
+			if (!isHTMLElement(child) || child === host || this._panels.has(child) || OVERLAY_DEFINITIONS.some(d => child.classList.contains(d.className)) || isContextViewBlocker(child) || child.classList.contains('part') || child.querySelector('.part')) {
+				continue;
+			}
+			this._panels.add(child);
+			// (only the panel itself: what goes on in it, like a text that is being written, moves nothing)
+			const observer = new this.targetWindow.MutationObserver(() => {
+				this._overlayRectangles.delete(child);
+				this._onDidChangeOverlayState.fire();
+			});
+			this._elementObservers.set(child, observer);
+			observer.observe(child, { attributes: true, attributeFilter: ['style', 'class'], childList: true });
+			changed = true;
+		}
+		return changed;
+	}
+
+	/** The panels that float above the window now. */
+	private *panels(): Iterable<{ element: HTMLElement; type: BrowserOverlayType; isHint: boolean }> {
+		for (const element of this._panels) {
+			const style = this.targetWindow.getComputedStyle(element);
+			if ((style.position === 'fixed' || style.position === 'absolute') && style.display !== 'none' && style.visibility !== 'hidden' && element.style.opacity !== '0') {
+				yield { element, type: BrowserOverlayType.Dialog, isHint: style.pointerEvents === 'none' };
+			}
+		}
 	}
 
 	private *overlays(): Iterable<{ element: HTMLElement; type: BrowserOverlayType }> {
@@ -257,7 +313,10 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 		const elementRect = getDomNodePagePosition(element);
 		const overlappingOverlays: IBrowserOverlayInfo[] = [];
 
-		const overlays = Array.from(this.overlays());
+		if (!this._observerIsConnected) {
+			this.updatePanels();
+		}
+		const overlays: { element: HTMLElement; type: BrowserOverlayType; isHint?: boolean }[] = [...this.overlays(), ...this.panels()];
 
 		// Check against all precomputed overlay rectangles
 		for (const overlay of overlays) {
@@ -274,7 +333,9 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 				// Only report this overlay if it's the one actually painted at
 				// the sample point (a z-index check via hit-testing).
 				const elementAtPoint = this.getTopmostElementAt(clientX, clientY);
-				if (elementAtPoint && overlay.element.contains(elementAtPoint)) {
+				// (UI-277: a tooltip lets the mouse through, so nothing is hit there; a layer as large as the page is no tooltip)
+				const isHint = overlay.isHint && overlayRect.width < elementRect.width / 2 && overlayRect.height < elementRect.height / 2;
+				if (isHint || elementAtPoint && overlay.element.contains(elementAtPoint)) {
 					overlappingOverlays.push({
 						type: overlay.type,
 						rect: overlayRect
@@ -319,6 +380,11 @@ export class BrowserOverlayManager extends Disposable implements IBrowserOverlay
 			const observer = this._elementObservers.get(overlay.element);
 			observer?.disconnect();
 		}
+
+		for (const panel of this._panels) {
+			this._elementObservers.get(panel)?.disconnect();
+		}
+		this._panels.clear();
 
 		// Disconnect all shadow root observers
 		for (const hostElement of this._shadowRootHostCollection) {

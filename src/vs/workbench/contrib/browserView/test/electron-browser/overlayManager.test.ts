@@ -49,6 +49,25 @@ suite('BrowserOverlayManager', () => {
 		assert.deepStrictEqual(overlays.map(o => o.type), [BrowserOverlayType.Dialog]);
 	});
 
+	test('UI-277: every panel over the page counts, whatever it is called; a tooltip too; what is below, hidden or beside does not', () => {
+		const at = (left: number, width: number): Partial<CSSStyleDeclaration> => ({ position: 'fixed', left: `${left}px`, top: '0px', width: `${width}px`, height: '100px' });
+		const page = addElement('browser-container', { position: 'absolute', left: '0px', top: '0px', width: '300px', height: '300px', zIndex: '1' });
+		const seen = (styles: Partial<CSSStyleDeclaration>) => { const e = addElement('some-panel-of-ours', styles), n = manager.getOverlappingOverlays(page).length; e.remove(); return n; };
+		assert.deepStrictEqual([
+			seen({ ...at(0, 400), height: '400px', zIndex: '10' }), seen({ ...at(20, 100), zIndex: '10' }), seen({ ...at(20, 100), zIndex: '10', pointerEvents: 'none' }),
+			seen({ ...at(20, 100), zIndex: '-1' }), seen({ ...at(20, 100), zIndex: '10', display: 'none' }), seen({ ...at(400, 100), zIndex: '10' }), seen({ ...at(0, 400), height: '400px', zIndex: '10', pointerEvents: 'none' }), seen({ width: '100px', height: '100px' })
+		], [1, 1, 1, 0, 0, 0, 0, 0]);
+	});
+
+	test('UI-277: a panel that comes, is hidden and goes is told each time', async () => {
+		const page = addElement('browser-container', { position: 'absolute', left: '0px', top: '0px', width: '300px', height: '300px' }), told: number[] = [];
+		store.add(manager.onDidChangeOverlayState(() => told.push(manager.getOverlappingOverlays(page).length)));
+		const wait = () => new Promise(r => setTimeout(r, 30));
+		const panel = addElement('some-panel-of-ours', { position: 'fixed', left: '0px', top: '0px', width: '400px', height: '400px', zIndex: '10' }); await wait(); const open = told.at(-1);
+		panel.style.display = 'none'; await wait(); const hidden = told.at(-1); panel.style.display = ''; await wait(); const again = told.at(-1); panel.remove(); await wait();
+		assert.deepStrictEqual([open, hidden, again, told.at(-1)], [1, 0, 1, 0]);
+	});
+
 	test('does not detect an overlay that does not overlap the browser container', () => {
 		const browserContainer = addElement('browser-container', {
 			position: 'absolute', left: '0px', top: '0px', width: '100px', height: '100px'
