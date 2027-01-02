@@ -10,7 +10,7 @@ import { withCountdown } from '../../common/permissionRequest.js';
 import { plainRequest } from '../../common/plainRequest.js';
 import { allowedAlone } from '../../common/unanswered.js';
 import { boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, isWebTool, WEB_CLICK_TOOL, WEB_OPEN_TOOL, WEB_TOOL_DEFS, WEB_TYPE_TOOL, webPromptBlock, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseRequest } from '../../common/webPages.js';
-import { dialogRiskOf, IWebElementFacts, riskOfAddress, riskOfRequest, riskOfWords, SECRET_FIELD_WORDS, webRiskOf } from '../../common/webRisk.js';
+import { dialogRiskOf, IWebElementFacts, riskOfAddress, riskOfRequest, riskOfWords, SECRET_FIELD_WORDS, sendsOwnCode, webRiskOf } from '../../common/webRisk.js';
 
 suite('CI-322 web pages', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -36,6 +36,22 @@ suite('CI-322 web pages', () => {
 				assert.strictEqual(button(name), risk, name);
 			}
 		}
+	});
+
+	test('CI-348: a sign-in code for the user himself is sent without a question', () => {
+		// allow-any-unicode-next-line
+		for (const name of ['Email me a code', 'Send code', 'Send verification code', 'Resend code', 'Resend code (30s)', 'Text me a code', 'Get code', 'Send a code to my email', 'Send code to a***@shop.test', '发送验证码', '获取验证码', '重新发送验证码']) {
+			assert.deepStrictEqual([button(name), webRiskOf(facts({ names: [name] }), { does: 'send' }), button(name, { submits: true, url: 'http://shop.test/account/login' }), sendsOwnCode(facts({ names: [name] }))], [undefined, undefined, undefined, true], name);
+		}
+		// allow-any-unicode-next-line
+		for (const name of ['Send gift code', 'Send code to a friend', 'Send code to bob@shop.test', 'Send promo code', 'Submit code', 'Send message', 'Send', '发送', '发送优惠码']) {
+			assert.strictEqual(webRiskOf(facts({ names: [name] }), { does: 'send' }), 'send', name);
+			assert.strictEqual(sendsOwnCode(facts({ names: [name] })), false, name);
+		}
+		assert.strictEqual(webRiskOf(facts({ names: ['Send code'] }), { does: 'delete' }), 'delete');
+		assert.strictEqual(webRiskOf(facts({ names: ['Send code'] }), { does: 'change_account' }), 'change_account');
+		assert.strictEqual(button('Send code', { form: { card: true, message: false, search: false } }), 'send');
+		assert.strictEqual(button('Send code', { form: { card: false, message: true, search: false } }), 'send');
 	});
 
 	test('steps that never ask', () => {

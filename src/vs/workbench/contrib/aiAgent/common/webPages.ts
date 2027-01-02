@@ -47,7 +47,7 @@ export const WEB_KEYS: readonly string[] = ['Enter', 'Escape', 'Tab', 'Shift+Tab
 
 const REF = { type: 'string', description: 'The ref of the element in the page text, for example e12.' };
 const ELEMENT = { type: 'string', description: 'What the element is, in a few words, for example: Add to cart button of the blue mouse.' };
-const DOES = { type: 'string', enum: ['nothing_special', ...WEB_RISK_IDS], description: 'What this one click finally does, not what it prepares. Opening a page, putting something into a cart, filtering and filling in are nothing_special.' };
+const DOES = { type: 'string', enum: ['nothing_special', ...WEB_RISK_IDS], description: 'What this one click finally does, not what it prepares. Opening a page, putting something into a cart, filtering, filling in and having a sign-in code sent to the user are nothing_special.' };
 const tool = (name: string, description: string, properties: object, required: readonly string[] = []): IAgentLoopTool => ({ name, description, group: WEB_GROUP, groupWhat: GROUP_WHAT, inputSchema: { type: 'object', properties, ...(required.length ? { required } : {}) } });
 
 export const WEB_TOOL_DEFS: readonly IAgentLoopTool[] = [

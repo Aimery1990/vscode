@@ -151,8 +151,28 @@ export interface IWebElementFacts {
 	readonly url: string;
 }
 
+/**
+ * CI-348: "Email me a code", "Send verification code": the web site sends a code to the user himself, so that he can sign in.
+ * The whole name must say that ("Send gift code", "Send code to a friend", "Submit code" are something else).
+ */
+const CODE_KIND = '(?:an?|the|my|your|new|another|me|us|you|verification|security|log-?in|sign-?in|one-?time|access|confirmation|authentication|e-?mail|sms|text|\\d-digit)';
+const CODE_TO = '(?:(?:to|via|by|on|in)\\s+(?:(?:my|your|an?|the)\\s+)?(?:e-?mail|phone|mobile|sms|text|text message|whatsapp)(?:\\s+(?:address|number))?|to\\s+(?=\\S*[*\u2022])\\S+|again|now|instead)';
+const OWN_CODE = [new RegExp(`^(?:(?:re-?)?send|e-?mail|text|sms|get|request|call)\\s+(?:${CODE_KIND}\\s+)*(?:code|passcode|otp)(?:\\s+${CODE_TO})*(?:\\s*\\(?\\d+\\s*s?\\)?)?$`, 'i'),
+// allow-any-unicode-next-line
+/^(?:重新|再次)?(?:发送|發送|获取|獲取|取得)(?:短信|簡訊|邮箱|邮件|郵件|手机|登录|登入)?(?:验证码|驗證碼|校验码|动态码)$/];
+
+export function sendsOwnCode(f: IWebElementFacts): boolean {
+	const names = f.names.map(n => n.replace(/\s+/g, ' ').trim()).filter(n => !!n);
+	return !f.isField && !f.form?.card && !f.form?.message && names.length > 0 && names.every(n => OWN_CODE.some(re => re.test(n)));
+}
+
 /** Whether a step asks, and why. `ai`: what the AI says about it. */
 export function webRiskOf(f: IWebElementFacts, ai: { readonly does?: string; readonly element?: string } = {}): WebRisk | undefined {
+	const risk = anyRiskOf(f, ai);
+	return risk && (risk === 'send' || (risk === 'change_account' && ai.does !== risk)) && sendsOwnCode(f) ? undefined : risk;
+}
+
+function anyRiskOf(f: IWebElementFacts, ai: { readonly does?: string; readonly element?: string }): WebRisk | undefined {
 	const said = WEB_RISK_IDS.find(id => id === ai.does);
 	if (said) {
 		return said;

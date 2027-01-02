@@ -20,7 +20,7 @@ import {
 	webAddressRequest, webPageName, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
 import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_ALIVE, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
-import { dialogRiskOf, IWebElementFacts, riskOfAddress, WebRisk, webRiskOf } from '../common/webRisk.js';
+import { dialogRiskOf, IWebElementFacts, riskOfAddress, sendsOwnCode, WebRisk, webRiskOf } from '../common/webRisk.js';
 import { permissionRequests } from './permissionRequests.js';
 
 export const IWebPagesService = createDecorator<IWebPagesService>('anyagentWebPagesService');
@@ -484,7 +484,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 		}
 		work.lastRisk = risk;
-		work.kinds = new Set(risk ? [risk] : []);
+		// (CI-348: nor does the page ask when it then really sends the code)
+		work.kinds = new Set(risk ? [risk] : sendsOwnCode(facts) ? ['send'] : []);
 		if (at) {
 			await this.playwright.invokeFunctionAtOnce(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 		}
