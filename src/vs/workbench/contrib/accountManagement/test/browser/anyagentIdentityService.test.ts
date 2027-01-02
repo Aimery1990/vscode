@@ -254,6 +254,31 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		assert.deepStrictEqual(shown, ['alice@x.com']);
 	});
 
+	test('UI-280: at a start GitHub is known before Google: its account is not shown first; alone it counts once all are known', async () => {
+		github = Promise.resolve([{ ...ALICE_SESSION, id: 's2', account: { id: 'b', label: 'Bob (bob@x.com)' } }]);
+		declared = [{ id: 'github', label: 'GitHub' }];
+		const service = createService();
+		const shown: (string | undefined)[] = [];
+		disposables.add(service.onDidChangeIdentity(e => shown.push(e.identity?.email)));
+		await timeout(50);
+		assert.deepStrictEqual([service.identityState, shown], ['resolving', []]);
+		declared = [...declared, { id: 'google', label: 'Google' }];
+		onDidChangeDeclaredProviders.fire();
+		sessions.complete([ALICE_SESSION]);
+		await service.whenSignedIn();
+		extensionsRegistered.complete(true);
+		await timeout(50);
+		assert.deepStrictEqual(shown, ['alice@x.com']);
+
+		declared = [{ id: 'github', label: 'GitHub' }]; // (the Google extension is switched off)
+		extensionsRegistered = new DeferredPromise();
+		const githubOnly = createService();
+		await timeout(50);
+		assert.strictEqual(githubOnly.identityState, 'resolving');
+		extensionsRegistered.complete(true);
+		assert.strictEqual((await githubOnly.whenSignedIn()).email, 'bob@x.com');
+	});
+
 	test('UI-280: none of the four providers has an account: signed out', async () => {
 		declared = ['google', 'github', 'microsoft', 'apple'].map(id => ({ id, label: id }));
 		const service = createService();
