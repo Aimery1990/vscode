@@ -17,12 +17,17 @@ import {
 	readerDefaultVoice,
 	readerKindForFileName,
 	readerSourceLabel,
+	readerSplitOf,
 	readerVoiceForModel,
 	stringifyReaderCardValue,
 	READER_AUDIO_FOLDER,
 	READER_AUDIO_PREFIX,
+	READER_COLUMN_GAP,
 	READER_DEFAULT_MAKE_TICKET_TYPE,
+	READER_DEFAULT_SPLIT,
 	READER_MAX_QUOTE,
+	READER_MIN_LEFT_WIDTH,
+	READER_MIN_RIGHT_WIDTH,
 } from '../../common/reader.js';
 
 // Minimal tdd shell: the compiled file is an ES module that calls the tdd globals `suite` / `test` and
@@ -129,6 +134,33 @@ suite('UI-178 Reader helpers', () => {
 		};
 		const parsed = parseReaderCardValue(stringifyReaderCardValue(value));
 		assert.deepStrictEqual(parsed, value);
+	});
+
+	test('the split of a card survives a write and a read (DEMOW-0159 card 7)', () => {
+		// the share of the left column the user dragged the sash to is kept in the card value, so a re-open of the
+		// ticket shows the same split
+		const parsed = parseReaderCardValue(stringifyReaderCardValue({ fileName: 'a.pdf', kind: 'pdf', splitFraction: 0.42 }));
+		assert.strictEqual(parsed.splitFraction, 0.42, 'the split is kept');
+		assert.strictEqual(stringifyReaderCardValue({ splitFraction: 0.42 }).includes('"splitFraction":0.42'), true, 'the split is written with the value');
+		// a card that was never dragged writes no such key, so an older value round-trips as it did before
+		const plain = parseReaderCardValue(stringifyReaderCardValue({ fileName: 'a.pdf', kind: 'pdf' }));
+		assert.strictEqual(plain.splitFraction, undefined, 'a card without a dragged split has none');
+		assert.strictEqual(stringifyReaderCardValue({ fileName: 'a.pdf', kind: 'pdf' }).includes('splitFraction'), false, 'no empty split key is written');
+		// a hand-written or half-written value gives no split, and the card then uses the default
+		assert.strictEqual(parseReaderCardValue({ splitFraction: 'nope' }).splitFraction, undefined);
+		assert.strictEqual(parseReaderCardValue({ splitFraction: 0 }).splitFraction, undefined, 'a share of 0 has no column left');
+		assert.strictEqual(parseReaderCardValue({ splitFraction: 1.4 }).splitFraction, undefined, 'more than the whole card is no share');
+		assert.strictEqual(readerSplitOf(0.58), 0.58);
+		assert.strictEqual(readerSplitOf('0.5'), 0.5, 'a split written as text is read too');
+		assert.strictEqual(readerSplitOf(undefined), undefined);
+		assert.ok(READER_DEFAULT_SPLIT > 0 && READER_DEFAULT_SPLIT < 1, 'the default split leaves both columns something');
+	});
+
+	test('the two least widths of a card fit side by side inside the width the card stacks below (DEMOW-0159 card 7)', () => {
+		// a card narrower than this stacks its columns and shows no sash; with two columns the document keeps at least
+		// 200px, the notes and the chat at least 260px and the gap between them 10px, so both are always there
+		assert.strictEqual(READER_MIN_LEFT_WIDTH + READER_MIN_RIGHT_WIDTH + READER_COLUMN_GAP, 470, 'the two least widths and the gap are the width a card stacks below');
+		assert.ok(READER_MIN_LEFT_WIDTH >= 200 && READER_MIN_RIGHT_WIDTH >= 260, 'neither column goes below its least width');
 	});
 
 	test('browserVoice clip survives a card value round-trip', () => {

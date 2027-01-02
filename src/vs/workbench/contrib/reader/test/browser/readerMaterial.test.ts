@@ -204,6 +204,35 @@ suite('UI-178 Reader material: what the chat of a Reader card is given (DEMOW-01
 		assert.strictEqual(await send!.run({ action: 'search', term: 'MARK-B' }), MATERIAL_PROTECTED_SENTENCE, 'the reader_material tool reads nothing of it either');
 	});
 
+	test('a file whose protected check fails is treated as protected: no text of it goes to the model (DEMOW-0159 card 7)', async () => {
+		// the check that a file is in a protected location can throw (no such service, a path that cannot be looked at).
+		// Then the file counts as protected: the question carries the one plain sentence and none of its text.
+		const bytes = new TextEncoder().encode('# b\n\nMARK-B-THROWS text of the file.\n');
+		const send = await makeReaderMaterialProvider({
+			position: () => ({ fileName: 'b.md', fraction: 0 }),
+			read: async () => bytes,
+			kindOf: () => 'markdown',
+			isProtected: async () => { throw new Error('the check broke'); }
+		}).send();
+		assert.ok(send, 'the file is still named as the material of this question');
+		assert.strictEqual(send!.label, 'b.md');
+		assert.ok(send!.promptText.includes(MATERIAL_PROTECTED_SENTENCE));
+		assert.ok(!send!.promptText.includes('MARK-B-THROWS'), 'no text of the file goes to the model when the check fails');
+		assert.strictEqual(send!.notice, MATERIAL_PROTECTED_SENTENCE);
+		assert.strictEqual(await send!.run({ action: 'search', term: 'MARK-B' }), MATERIAL_PROTECTED_SENTENCE, 'the reader_material tool reads nothing of it either');
+	});
+
+	test('a file the check cannot run on still keeps its name and kind in the label (DEMOW-0159 card 7)', async () => {
+		const bytes = new TextEncoder().encode('# b\n\nMARK-B-THROWS-2 text of the file.\n');
+		const send = await makeReaderMaterialProvider({
+			position: () => ({ fileName: 'b.md' }),
+			read: async () => bytes,
+			kindOf: () => 'markdown',
+			isProtected: () => Promise.reject(new Error('no such service'))
+		}).send();
+		assert.ok(send && send.label === 'b.md' && send.promptText.includes('Material: b.md'));
+	});
+
 	test('a file the user allowed keeps its text and its tool (DEMOW-0159 card 6, A)', async () => {
 		const bytes = new TextEncoder().encode('# b\n\nMARK-B-ALLOWED text of the file.\n');
 		const send = await makeReaderMaterialProvider({

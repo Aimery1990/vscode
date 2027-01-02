@@ -89,6 +89,35 @@
 	flex: 1;
 	min-height: 0;
 	min-width: 0;
+	/* DEMOW-0159 card 7: the sash between the two columns is absolutely positioned inside this box */
+	position: relative;
+}
+
+/* DEMOW-0159 card 7: the line the user drags between the document and the notes / chat. The sash of the program
+ * (base/browser/ui/sash) brings the col-resize cursor on hover and its theme hover colour while the mouse is over it;
+ * here the line also has a quiet look of its own in theme colours (the panel border), so the user sees where the two
+ * columns can be dragged, and it is a little wider than the default so a press on it is easy. No colour value is
+ * written: dark and light themes both show it. In a stacked card (too narrow for two columns) there is no sash. */
+.reader-columns > .monaco-sash {
+	background: var(--vscode-panel-border);
+	width: 6px;
+}
+
+.reader-columns > .monaco-sash.vertical {
+	cursor: col-resize;
+}
+
+/* DEMOW-0159 card 7: while the sash is dragged no text of the card is picked up (the words under the pointer stay as
+ * they were) and the pointer keeps the drag shape. */
+.reader-widget.reader-sash-dragging,
+.reader-widget.reader-sash-dragging * {
+	user-select: none;
+	-webkit-user-select: none;
+	cursor: col-resize;
+}
+
+.reader-widget.reader-stacked .reader-columns > .monaco-sash {
+	display: none;
 }
 
 .reader-left {

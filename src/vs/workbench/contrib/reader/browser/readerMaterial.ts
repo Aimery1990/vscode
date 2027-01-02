@@ -332,7 +332,8 @@ export interface IReaderMaterialCard {
 	pdf?: MaterialPdfLoader;
 	/** DEMOW-0159 card 6 (A): true when the file is in a protected location and the user has not allowed it; its text
 	 *  is then not sent with the question and the reader_material tool does not read it either. The card answers this
-	 *  with the protected-location check the program already has (IAgentPermissionsService.protectedHit). */
+	 *  with the protected-location check the program already has (IAgentPermissionsService.protectedHit). A check that
+	 *  throws (or cannot be run) counts as protected: the text of the file then stays out of the question. */
 	isProtected?(fileName: string): Promise<boolean>;
 }
 
@@ -362,9 +363,19 @@ export function makeReaderMaterialProvider(card: IReaderMaterialCard): IReaderMa
 			// DEMOW-0159 card 6 (A): a file in a protected location the user has not allowed keeps its text out of the
 			// question and out of the reader_material tool; the answer says the one plain sentence. The file is not even
 			// read for this: only its name goes in.
+			// DEMOW-0159 card 7: when the check itself cannot be run (the check throws: no such service, a path that
+			// cannot be looked at), the file counts as protected too, so no text of it goes to the model by accident.
 			const pos = card.position();
 			const name = (pos.fileName ?? '').trim();
-			if (name && await card.isProtected?.(name)) {
+			let shielded: boolean | undefined;
+			if (name) {
+				try {
+					shielded = await card.isProtected?.(name);
+				} catch {
+					shielded = true; // the check failed: the file is treated as protected
+				}
+			}
+			if (shielded) {
 				return {
 					label: materialLabelOf(name, card.kindOf(name), pos),
 					promptText: `Material: ${name}\n\n${MATERIAL_PROTECTED_SENTENCE}`,
