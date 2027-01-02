@@ -46,7 +46,7 @@ import { ILeftFault, LEFT_PROMPT, leftWhy, readLeft } from '../../common/orchest
 import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld, usesNewFile } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, copyCommand, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, copyCommand, doneAgain, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { askPoints, casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
 import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, copiesText, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, mayRunAgain, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notCounted, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
@@ -2434,7 +2434,10 @@ class OneAi {
 
 	/** What has to run once more before this one shows anything of the work as it is now. A text: why that comes to nothing. */
 	private async prepare(call: Pick<ILookCall, 'no' | 'what' | 'from' | 'fromToo'>, calls: readonly ILookCall[], ran: Map<string, IProofRun>, token: CancellationToken, all?: boolean): Promise<string | undefined> {
-		for (const { what, code, failed, seconds = TRY_SECONDS.usual } of neededBefore(call, calls, all)) {
+		const needed = neededBefore(call, calls, all);
+		// (when a file is missing, all of them run)
+		const spared = all ? [] : doneAgain(needed, call);
+		for (const { what, code, failed, seconds = TRY_SECONDS.usual } of needed.filter(c => !spared.includes(c))) {
 			if (token.isCancellationRequested) {
 				return STOPPED;
 			}

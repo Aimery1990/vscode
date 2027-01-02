@@ -472,6 +472,33 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.strictEqual(bad.ran.length, 3);
 	});
 
+	test('AI-145: a slow run that the one that shows the case does all over again is left out after the corrections; when a file is missing, all of them run', async () => {
+		const start = (log: string) => `node /tmp/x5/try.mjs > /tmp/x5-${log}.log; cat /tmp/x5-${log}.log`;
+		const steps = [`mkdir -p /tmp/x5 && printf 'a' > /tmp/x5/try.mjs`, start('one'), `printf 'b' >> /tmp/x5/try.mjs`, start('two')];
+		const run = async (lacks: boolean) => {
+			let last = 0;
+			const { b, ran } = corrected('on', {
+				look: looks(steps, { wrong: [{ case: '1.1', what: 'It does not play', call: 4, quote: 'plays: false' }], right: [{ case: '2.1', call: 4, quote: 'stops: true' }, { case: '2.2', call: 5, quote: 'Press stop.' }, { ...REST, call: 4 }] }),
+				seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
+			}, {
+				runCheck: async command => {
+					if (!steps.includes(command)) {
+						return { exitCode: 0, output: '', ms: 1, changed: [] };
+					}
+					if (!b.onOldFiles) {
+						ran.push(`${steps.indexOf(command) + 1}`);
+					}
+					const isSlow = command.startsWith('node');
+					const isMissing = lacks && command === steps[3] && ++last === 2;
+					return { exitCode: 0, output: isMissing ? `Error: ENOENT: no such file or directory, open '/tmp/x5/try.mjs'` : isSlow ? PLAYER[b.files.get('player.js')!] : 'ok', ms: isSlow ? 200_000 : 5, changed: [] };
+				}
+			});
+			const r = await b.run(runOneAi);
+			return [ran.join(' '), r.finalText, ...b.story('end')];
+		};
+		assert.deepStrictEqual([await run(false), await run(true)], [['1 2 3 4 1 3 4', 'Now it really plays.', 'end done'], ['1 2 3 4 1 3 4 2 4', 'Now it really plays.', 'end done']]);
+	});
+
 	test('a command that ends with another number now is read all the same: the lines that are the same show it', async () => {
 		const { b } = corrected('half', {
 			look: looks([CHECK], { wrong: [{ case: '1.1', what: 'It does not play', call: 1, quote: 'plays: false' }], right: [{ case: '2.1', call: 1, quote: 'stops: true' }, { case: '2.2', call: 2, quote: 'Press stop.' }, { ...REST, quote: 'size: 3' }] }),

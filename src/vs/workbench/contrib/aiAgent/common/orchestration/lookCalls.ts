@@ -280,6 +280,45 @@ export function neededBefore(call: Pick<ILookCall, 'no' | 'what' | 'from' | 'fro
 	return [...needed].sort((a, b) => a.no - b.no).filter((c, i, list) => list.findIndex(x => x.what === c.what) === i);
 }
 
+/** They only print or read: nothing is different after them. */
+const ONLY_PRINTS = /^(?:echo|printf|cat|cut|tail|head|grep|ls|wc|sort|uniq|jq|true|sleep)$/;
+const SLOW_MS = 10_000;
+/** What a command does besides printing, each with the folder it is done in. `isAll`: undefined when its words do not say all of it. */
+function doneIn(command: string, isAll: boolean): readonly string[] | undefined {
+	let folder = '';
+	const all: string[] = [];
+	for (const { name, words } of classifyCommand(command).segments) {
+		const does = name !== 'cd' && !ONLY_PRINTS.test(name);
+		if ((does || name === 'cd') && words.some(w => w.dyn) || name === 'cd' && words.length !== 2) {
+			if (isAll) {
+				return undefined;
+			}
+			folder = name === 'cd' ? `${all.length}?` : folder;
+		} else if (name === 'cd') {
+			folder = words[1].v.startsWith('/') ? words[1].v : `${folder}/${words[1].v}`;
+		} else if (does) {
+			all.push(JSON.stringify([folder, ...words.map(w => w.v)]));
+		}
+	}
+	return all.length && !(isAll && /<<|`|[<>$]\(/.test(command)) ? all : undefined;
+}
+
+/**
+ * AI-145: of `needed` (all that runs again before `call`) the slow ones that one after them does all over again: the same program
+ * with the same words in the same folder, and nobody reads what the earlier one alone has written. (Seen in a real run: the check
+ * had put its own script right seven times and started it each time. After the corrections all of that ran again, 21 minutes for
+ * results that nobody looked at.) Whatever shows a case itself runs as ever.
+ */
+export function doneAgain(needed: readonly ILookCall[], call: Pick<ILookCall, 'what' | 'from' | 'fromToo'>): readonly ILookCall[] {
+	return needed.filter((c, i) => {
+		const own = c.ms < SLOW_MS || c === call.from || call.fromToo?.includes(c) ? undefined : doneIn(c.what, true);
+		const later = own ? [...needed.slice(i + 1), call] : [];
+		// (one that writes the file itself does not read the earlier one)
+		const isRead = (path: string) => { const l = later.find(l => names(l.what, path)); return !!l && !pathsMade(l.what).includes(path); };
+		return later.some(l => own!.every(o => doneIn(l.what, false)?.includes(o))) && !pathsMade(c.what).some(isRead);
+	});
+}
+
 const NO_FILE = /\bENOENT\b|No such file or directory|cannot find the (?:file|path)|can't open file|Cannot find module|FileNotFoundError|ModuleNotFoundError/i;
 /** The names, without their folders. */
 const filesNotFound = (output: string) => output.split('\n').filter(l => NO_FILE.test(l)).flatMap(l => l.match(/[^\s'"`:,;()[\]]+/g) ?? []).map(w => w.split('/').pop()!).filter(w => /[\w-]\.\w+$|^[\w-]{5,}\d$/.test(w));
