@@ -1431,7 +1431,9 @@ function pdfWordAtPoint(target: EventTarget | null, x: number, y: number): HTMLE
 }
 
 /** DEMOW-0159 card 8b: the selection covers the whole word spans from `from` to `to` (both included, the spans of
- *  every line between them as well): a PDF drag ends exactly at the word the pointer stands on. Returns false when
+ *  every line between them as well): a PDF drag ends exactly at the word the pointer stands on. The range runs from the
+ *  span that comes first in the document to the one that comes last, so a drag from the right to the left of a line (or
+ *  from a lower line to a higher one) selects the same words as the other way round and not nothing. Returns false when
  *  there is no selection to set, so the caller keeps the selection it has. */
 function selectSpanRange(from: HTMLElement, to: HTMLElement): boolean {
 	try {
@@ -1439,10 +1441,13 @@ function selectSpanRange(from: HTMLElement, to: HTMLElement): boolean {
 		if (!selection) {
 			return false;
 		}
+		const backwards = from !== to && (from.compareDocumentPosition(to) & Node.DOCUMENT_POSITION_FOLLOWING) === 0;
+		const first = backwards ? to : from;
+		const last = backwards ? from : to;
 		selection.removeAllRanges();
 		const range = mainWindow.document.createRange();
-		range.setStartBefore(from);
-		range.setEndAfter(to);
+		range.setStartBefore(first);
+		range.setEndAfter(last);
 		selection.addRange(range);
 		return true;
 	} catch {
