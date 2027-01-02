@@ -21,7 +21,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { AccountSignInModal } from './accountSignInModal.js';
+import { AccountSignInModal, signInCommandOf } from './accountSignInModal.js';
 import { ALIYUN_MODEL_STUDIO_REGIONS, ALIYUN_PROVIDER_ID, IAgentCredential, IAgentCredentialService, IAgentModelReference, ISpeechModelReference, isNonChatModelId, isOpenAICompatibleProvider } from '../../agentsManager/common/agentsManager.js';
 import { speechModelGroups } from '../../agentsManager/common/ttsProviderOptions.js';
 import { isOwnServerKey, OWN_SERVER_COST_TEXT, OWN_SERVER_DEFAULT_OFF, OWN_SERVER_DEFAULT_ON, OWN_SERVER_HELP, OWN_SERVER_LABEL, ownServerDefault } from '../../agentsManager/common/ownServer.js';
@@ -549,15 +549,17 @@ export class AccountManagementDialog extends Disposable {
 				}
 			}
 		));
-		append(list, this.createProviderRow('GitHub', 'GitHub repository synchronization & OAuth access.', false, undefined, 'Connect GitHub', async () => {
-			this.notificationService.info('GitHub Authentication configuration is ready in resources/auth.');
-		}));
-		append(list, this.createProviderRow('Microsoft', 'Microsoft Azure AD & Enterprise SSO login.', false, undefined, 'Connect Microsoft', async () => {
-			this.notificationService.info('Microsoft Authentication configuration is ready in resources/auth.');
-		}));
-		append(list, this.createProviderRow('Apple', 'Apple Account SSO integration.', false, undefined, 'Connect Apple', async () => {
-			this.notificationService.info('Apple Authentication configuration is ready in resources/auth.');
-		}));
+		const others: readonly [id: string, name: string, desc: string][] = [
+			['github', 'GitHub', 'GitHub repository synchronization & OAuth access.'],
+			['microsoft', 'Microsoft', 'Microsoft Azure AD & Enterprise SSO login.'],
+			['apple', 'Apple', 'Apple Account SSO integration.']
+		];
+		for (const [id, name, desc] of others) {
+			const command = signInCommandOf(id);
+			if (command) {
+				append(list, this.createProviderRow(name, desc, false, undefined, `Connect ${name}`, () => { void this.commandService.executeCommand(command); }));
+			}
+		}
 	}
 
 	private createProviderRow(providerName: string, desc: string, isConnected: boolean, accountLabel: string | undefined, actionText: string, onAction: () => void): HTMLElement {

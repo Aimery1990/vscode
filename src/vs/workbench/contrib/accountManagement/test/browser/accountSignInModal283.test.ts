@@ -10,10 +10,14 @@ import { ICommandService } from '../../../../../platform/commands/common/command
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
-import { AccountSignInModal } from '../../browser/accountSignInModal.js';
+import { AccountSignInModal, signInCommandOf } from '../../browser/accountSignInModal.js';
 
 suite('UI-283 the sign-in window', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('UI-286: only Google has a sign-in to offer', () => {
+		assert.deepStrictEqual(['google', 'github', 'microsoft', 'apple'].map(signInCommandOf), ['anyagent.google.login', undefined, undefined, undefined]);
+	});
 
 	test('only Google is offered; Terms and Privacy Statement open their pages in the browser', async () => {
 		const host = mainWindow.document.createElement('div');

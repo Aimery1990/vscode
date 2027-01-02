@@ -4263,7 +4263,7 @@ export class CenteredChatWidget extends Disposable {
 				this.showChatModel();
 				const cred = await this.agentCredentialService.getCredential(this.activeCredentialId);
 				if (!cred) {
-					this.notificationService.warn('Please select a valid AI Provider & Model in Agent Central first.');
+					this.notificationService.warn('Choose an AI model first.');
 					return;
 				}
 				const apiKey = await this.agentCredentialService.getApiKey(cred.id);
@@ -6353,7 +6353,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// Ensure we have a valid model/credential
 		const cred = await this.agentCredentialService.getCredential(this.activeCredentialId);
 		if (!cred) {
-			this.notificationService.warn('Please select a valid AI Provider & Model in Agent Central first.');
+			this.notificationService.warn('Choose an AI model first.');
 			return;
 		}
 

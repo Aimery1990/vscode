@@ -64,6 +64,11 @@ const PROVIDERS: readonly ISignInProvider[] = [
 	}
 ];
 
+/** The command that signs in with this provider; undefined: it cannot sign in yet, and nothing offers it (UI-283, UI-286). */
+export function signInCommandOf(providerId: string): string | undefined {
+	return PROVIDERS.find(p => p.id === providerId)?.command;
+}
+
 /** UI-283: the pages the sign-in window links to. */
 export const TERMS_URL = 'https://urbay.ai/terms/';
 export const PRIVACY_URL = 'https://urbay.ai/privacy/';
