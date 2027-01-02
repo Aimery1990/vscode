@@ -32,6 +32,7 @@ import { IInstantiationService, createDecorator } from '../../../../platform/ins
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { databaseLabel, isNetworkAddress, isServerDatabase, safeDatabaseTarget } from '../../../../platform/databases/common/databaseAddress.js';
 import { IDatabaseConnectionsService } from '../../customModules/common/databaseConnections.js';
+import { ProjectTurns } from './projectTurns.js';
 import { runServerTableOperation } from './serverTableOperations.js';
 import { IEntityPersistenceService, IBaseEntitySnapshot, CustomFieldType, ICustomField, ICustomModule, IOutputSpec, ITableColumnDefinition, ITableDbRelation, parseTableDbRelations, storedTableColumns, TableColumnDataType, ISshRawCommandEntry, generateSmartPythonVarName, detectMediaFileInfo, normalizeSshQuickCommands, normalizeSshCommandsList, cleanInterpolatedSshCommand, buildSshCommandsJsonObject, formatSshCommandsJsonOutput, normalizeNumberFieldValue, normalizeHttpTicketValue, normalizeSshTicketValue, HTTP_REQUEST_CONFIG_KEYS, isHttpTicketValue, isSshTicketValue, httpTicketValueOutputText, sshTicketValueOutputText, IGitRunResult, IShellRunResult } from '../../entityPersistence/common/entityPersistence.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
@@ -84,7 +85,7 @@ import { ISubWorkflowDefinition, hasWorkflowProperty, isWorkflowRecord } from '.
 import { buildDynamicListContextValue } from '../common/dynamicListValue.js';
 import { publishStoredComponentResults, ticketRunDescription, ticketRunOriginOf, ticketRunTitle } from '../common/ticketRunContext.js';
 import { describeRunWait, endedOrWaiting, noteCallersOfRun, runWaitMessage, waitsOfAiCall } from '../common/runWaits.js';
-import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, aiOnlyCallChain, gateOwnersOf, withAiCall, withAiRunLimit } from '../common/subWorkflowCallGraph.js';
+import { ISubWorkflowCallChain, callChainAiAgentKeys, callChainTicketIds, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, aiOnlyCallChain, gateOwnersOf, runsTogetherOf, withAiCall, withAiRunLimit } from '../common/subWorkflowCallGraph.js';
 import { IRunTerminal, LimitedTerminal, ONLY_OWN_FILES } from './limitedTerminal.js';
 import { ILanguageModelToolsService } from '../../chat/common/tools/languageModelToolsService.js';
 import { AI_AGENT_TOOLS_VERSION, foldersAfterAlways, aiAgentAllowedFolders, aiAgentReadFolders, aiAgentLimitsSetByCard, aiAgentValueAfterRun, effectiveAiAgentConfig, aiAgentRunSettingsMismatch, aiAgentRunSettingsOf, cardAiAgentConfig, failedAiAgentRunRecord, freestyleAiAgentSettings, hasCredentialReference, IAiAgentConfig, IAiAgentRunRecord, IAiAgentRunSettings, parseAiAgentTicketValue, pickAiAgentConfig, pickAiAgentRunRecord } from '../../aiAgent/common/aiAgentConfig.js';
@@ -331,6 +332,8 @@ export interface ITicketRunOptions {
 	onStepMessage?: (info: { fieldId: string; fieldLabel: string; fieldType: string; message: string }) => void;
 	/** Set when the ticket runs inside a workflow / Sub-Workflow run: who called whom (CI-38 recursion guard). */
 	callChain?: ISubWorkflowCallChain;
+	/** CI-359: the runs this one belongs to, when no `callChain` says it (ISubWorkflowCallChain.together). */
+	together?: object;
 	/** Workflow run / node that waits when the ticket reaches a Button Group gate (CI-25). */
 	humanDecisionContext?: IHumanDecisionContext;
 	/**
@@ -532,7 +535,7 @@ export interface IPythonScriptRunOptions {
 	/** CI-276: an AI started the run: the script runs inside its limit. */
 	readonly ai?: ILimitedStart;
 	/** CI-278: the run the script belongs to: a button in a ticket the script runs holds that run up. */
-	readonly startedBy?: Pick<ISubWorkflowCallChain, 'aiCallId' | 'runIds'>;
+	readonly startedBy?: Pick<ISubWorkflowCallChain, 'aiCallId' | 'runIds'> & Partial<Pick<ISubWorkflowCallChain, 'frames' | 'abort' | 'together' | 'isBelowAnyCard'>>;
 }
 
 export interface IVirtualEnvResult {
@@ -2132,7 +2135,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 
 			// Call chain for Call Sub-Workflow cards and nested ticket runs (CI-38)
 			const ticketFrame = { kind: 'ticket' as const, key: ticketResult.ticketId, label: describeCallGraphNode('ticket', '', ticketResult.ticketId) };
-			const ticketCallChain = options.callChain ? extendSubWorkflowCallChain(options.callChain, ticketFrame) : createSubWorkflowCallChain(ticketFrame);
+			const ticketCallChain = options.callChain ? extendSubWorkflowCallChain(options.callChain, ticketFrame) : { ...createSubWorkflowCallChain(ticketFrame), ...(options.together ? { together: options.together } : {}) };
 			if (!options.callChain?.frames.length && fieldsToRun.some(f => f.type === 'sub_workflow' && !f.disabled)) {
 				// Up-front recursion check: a template whose calls form a cycle never starts
 				const cycleError = await this._getWorkflowExecutionService()?.checkSubWorkflowCallCycle(
@@ -5491,7 +5494,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						ticketIdOrPath: String(resolvedTarget || ''),
 						inputParams: resolvedParams,
 						// CI-276 / CI-278: the ticket keeps the limit and the call of the AI that started this run
-						...(aiOnlyCallChain(callChain) ? { callChain: aiOnlyCallChain(callChain) } : {}),
+						...(aiOnlyCallChain(callChain) ? { callChain: aiOnlyCallChain(callChain) } : callChain ? { together: runsTogetherOf(callChain) } : {}),
 						// CI-278: a button in that ticket shows on this node, like for the other ways a node runs a ticket
 						...(humanDecisionContext ? { humanDecisionContext } : {}),
 						runBy: 'Workflow'
@@ -7301,18 +7304,26 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const runLog = logPlace && !aiAgentLiveRuns.isRunning(where.cardKey) ? new AiAgentRunLogWriter(logPlace.base, logPlace.folder, !!resume, this.fileService, this.logService, logProtection) : undefined;
 		let record: IAiAgentRunRecord;
 		let stopped = false;
-		let leave: (() => void) | undefined;
+		const leave: (() => void)[] = [];
 		try {
 			// CI-321: never beside a repair that changes files in the same folders (Stop while it waits: the run ends as stopped)
-			leave = aiAgentLiveRuns.isRunning(where.cardKey) ? undefined : await issueRepairs()?.enterCard({
-				chain: where.callChain, by: where.ticket?.id ?? `"${fieldLabel}"`, folders: foldersCardChanges(config, wsFolder), isCancelled: () => cts.token.isCancellationRequested,
-				onWait: text => {
+			if (!aiAgentLiveRuns.isRunning(where.cardKey)) {
+				const isCancelled = () => cts.token.isCancellationRequested;
+				const onWait = (text: string | undefined) => {
 					aiAgentLiveRuns.startWaits(where.cardKey, text ? { text, cancel: () => cts.cancel() } : undefined);
 					if (text) {
 						onMessage?.(text);
 					}
-				}
-			});
+				};
+				leave.push(await issueRepairs()?.enterCard({
+					chain: where.callChain, by: where.ticket?.id ?? `"${fieldLabel}"`, folders: foldersCardChanges(config, wsFolder), isCancelled, onWait
+				}) ?? (() => { }));
+				// CI-359: nor beside another card that changes the same project (after the repairs: who waits for one holds no project)
+				leave.push(await (this._projectTurns ??= new ProjectTurns(this.fileService)).enter({
+					key: where.cardKey, chain: agentChain, title: where.ticket ? `${where.ticket.id}${where.ticket.title ? ` "${where.ticket.title}"` : ''}` : `"${fieldLabel || 'AI Agent'}"`,
+					folders: foldersCardChanges({ ...config, agentUseWorkspaceFolder: false }, undefined), isCancelled, onWait
+				}));
+			}
 			record = await runAiAgentCard({
 				credentials: services.credentials,
 				tools: services.tools,
@@ -7425,7 +7436,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			stopped = record.stopReason === 'cancelled';
 		} finally {
 			mainWindow.clearInterval(poll);
-			leave?.();
+			leave.forEach(l => l());
 			// (Stop on the card ends the run itself: what goes on beside it, like the check above, ends with it)
 			cts.dispose(stopped);
 			// CI-257: also when the run failed before its end (nothing to do after a normal end)
@@ -7460,6 +7471,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 	}
 
 	/** CI-284: what the user always allowed after the last run of a card ended, by its key. */
+	/** CI-359 */
+	private _projectTurns: ProjectTurns | undefined;
 	private readonly _aiAgentGrantsAfterRun = new Map<string, ((ticketConfig: IAiAgentConfig, now: ReturnType<typeof effectiveAiAgentConfig>) => void)[]>();
 
 	/** CI-313: `folder`: the ticket of the card, or of the workflow of its node, where it is now. */
@@ -8846,7 +8859,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 		const callId = generateUuid();
 		const waits = this._getHumanDecisionService();
 		const startedAt = Date.now();
-		const running = this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, withAiCall(withAiRunLimit(createSubWorkflowCallChain(), request.limit), callId), undefined, { aiApprovedShell: true, token: request.token });
+		const running = this.executeNodeComponent(ws, workDir, field, contextVariables, undefined, { ...withAiCall(withAiRunLimit(createSubWorkflowCallChain(), request.limit), callId), isBelowAnyCard: true }, undefined, { aiApprovedShell: true, token: request.token });
 		const first = waits ? await endedOrWaiting(running, waits, () => waitsOfAiCall(waits, callId)) : { ended: await running };
 		if (hasKey(first, { waiting: true })) {
 			const waitingFor = first.waiting.map(describeRunWait);
