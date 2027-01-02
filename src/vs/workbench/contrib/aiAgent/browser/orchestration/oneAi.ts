@@ -10,13 +10,15 @@ import { isEqualOrParent } from '../../../../../base/common/extpath.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { relative } from '../../../../../base/common/path.js';
 import { isLinux, isWindows } from '../../../../../base/common/platform.js';
+import { generateUuid } from '../../../../../base/common/uuid.js';
 import { withLanguageRule } from '../../common/answerLanguage.js';
+import { TOOLS_OFF_NOTICE, wrapUpNotice } from '../../common/agentLongRun.js';
 import { STOPPED_REPEATING } from '../../common/approachChange.js';
 import { AgentLoopEvent, AgentStopReason, describeStopReason, IAgentAnswerReply, IAgentLoopCallbacks, IAgentLoopRequest, IAgentLoopResult, IAgentToolBudget, IAgentToolCall, IAgentToolOutcome } from '../../common/agentLoop.js';
 import { IFileBeforeAfter } from '../../common/fileProgress.js';
 import { parseJsonAnswer } from '../../common/aiAgentConfig.js';
 import { THEY_WAITED } from '../../common/commandUseText.js';
-import { backgroundIdOf, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
+import { backgroundIdOf, isLikelySecretPath, LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../common/codingTools.js';
 import { classifyCommand } from '../../common/commandKind.js';
 import { notRunHead } from '../../common/notRun.js';
 import { IKnownProblem, IOtherProblem } from '../../common/otherProblems.js';
@@ -44,9 +46,9 @@ import { ILeftFault, LEFT_PROMPT, leftWhy, readLeft } from '../../common/orchest
 import { beforeToo, cameOutBefore, IMaybeOlder, OLD_RUN_MS, OLDER_PROMPT, olderWhy, readOlder, standsIn, tellsOfOld, usesNewFile } from '../../common/orchestration/olderFaults.js';
 import { OwnTemporary, openCommand, openIn } from '../../common/orchestration/ownTemporary.js';
 import { SaidNow } from '../../common/orchestration/saidNow.js';
-import { aloneCommand, areLeft, areWrittenSince, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, copyCommand, filesRead, getsReady, hasToPass, inWrongFolder, IReadFile, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, textsRead, timesCommand, writesTo, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { askPoints, casesNamed, pointsSaid, pointsToName, withPoints } from '../../common/orchestration/saidPoints.js';
-import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notCounted, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
+import { AGAIN_PROMPT, againRequest, againText, bothOutputs, caseWords, COMPARE_PROMPT, compareRequests, copiesText, COPY_BOTH, findingsMessage, GO_ON_WITHOUT, goesOnOf, goOnText, ICommandRead, IDoubt, IFinding, IOpenAgain, IOutput, IPrinted, IRan, isCode, ISeenAgain, isSameInBoth, IStillOpen, ISuspect, IVerdict, IWrong, laterVerdict, leftRequest, LIST_FIRST, LIST_POINTS_TOOL, LIST_PROMPT, listRequest, LookList, lookPrompt, lookReply, partAgain, unreadWhy, lookRequest, lookTools, mayHangText, mayRunAgain, NO_NEED_OF_OLD, NOBODY_LOOKED, NOT_LOOKED_AT, NOTHING_RUNS, notCounted, notSeen, olderRequest, ONE_AI_RULES, ONE_AI_SUMMARY, oneAiAnswer, ownWordsText, placeOf, pointsOfChanges, printedOf, quoteAgain, READ_PROMPT, readAgain, readCompared, readRequest, readStillWrong, readSuspects, readVerdict, REST_NOT_READ, REST_WAS_READ, SAME_LINE, saysToo, STILL_RUNS, STILL_WRONG_PROMPT, stillWrongRequest, STOPPED_ON_OLD, suspectOut, suspectsNote, suspectsText, triesMessage, TRY_COMMAND_TOOL, TRY_SECONDS, verdictAgain, withoutVerdict } from '../../common/orchestration/oneAiText.js';
 import { cutMiddle, inOneLine, oneLine } from '../../common/orchestration/textParts.js';
 import { Unsaid } from '../../common/orchestration/unsaid.js';
 import { runAgentLoop } from '../agentLoopEngine.js';
@@ -292,6 +294,8 @@ class OneAi {
 	/** A command of the look built the program from the finished work. */
 	private built = false;
 	private readonly temporary: OwnTemporary;
+	/** AI-142: where copies of what the runs of the check wrote lie. */
+	private readonly copies = `/tmp/anyagent-check-${generateUuid().slice(0, 8)}`;
 	/** Nobody needs the list any more when the conversation ends without a finished work. */
 	private readonly listStop: CancellationTokenSource;
 
@@ -965,6 +969,8 @@ class OneAi {
 		const silent = new SilentTry<IAgentToolOutcome>();
 		const orSilent = (r: SilentOr<IAgentToolOutcome>): IAgentToolOutcome => r.silent ? { text: mayHangText(r.silent) } : r.result;
 		let isCheckAsked = !!open;
+		/** AI-142: it was told to stop because of its limit, and can still run something. */
+		let isToldToStop = false;
 		/** What the one who reads the changes found, until the look was told. */
 		let suspects: readonly ISuspect[] = [];
 		let mostAnswers = LOOK_ANSWERS;
@@ -1131,6 +1137,9 @@ class OneAi {
 					if (ev.kind === 'usage') {
 						budget.addTokens(ev.usage, who, ev.model);
 					}
+					if (ev.kind === 'notice' && [wrapUpNotice('steps'), TOOLS_OFF_NOTICE].includes(ev.text)) {
+						isToldToStop = ev.text !== TOOLS_OFF_NOTICE;
+					}
 					screen.onEvent(ev.kind === 'tool_call' || ev.kind === 'tool_result' || ev.kind === 'sent_back' ? { ...ev, call: own(ev.call) } : ev, place);
 				},
 				onWriting: reply => screen.onWriting?.(reply, place),
@@ -1141,8 +1150,9 @@ class OneAi {
 					// (what nobody accounted for went in with the words of the user: it has to try that too)
 					return { say: [ask ?? (list.size > size ? `Your list now:\n${list.text()}` : undefined), tellSuspects()].filter(t => !!t).join('\n\n') || undefined };
 				},
-				onAnswer: async (reply, _left, t) => {
+				onAnswer: async (reply, { stepsLeft }, t) => {
 					answers++;
+					const withSteps = (ask: string) => commands && isToldToStop && stepsLeft !== undefined ? `${ask}\n\n${mayRunAgain(stepsLeft + LOOK_TURNS_AGAIN - 1)}` : ask;
 					await silent.end();
 					if (!open && !list.isWritten) {
 						problem = 'it wrote no list of what was asked for';
@@ -1234,7 +1244,7 @@ class OneAi {
 					}
 					this.onlyRead = open ? this.onlyRead : !commands && (doubts.length < all.length || read.notTried.length > 0);
 					if (part !== undefined && !t.isCancellationRequested) {
-						return part;
+						return withSteps(part);
 					}
 					if (answers >= mostAnswers || t.isCancellationRequested) {
 						return undefined;
@@ -1256,7 +1266,7 @@ class OneAi {
 					const older = !commands || !isOld || open || isOldAsked ? '' : beforeToo(findings.flatMap(f => list.caseOf(f.id)!.case.fault && f.evidence && !f.before && this.olds.get(f.evidence.call.what) === undefined ? [{ id: f.id, what: f.what }] : []));
 					isOldAsked ||= !!older;
 					mostAnswers += older ? 1 : 0;
-					return older || say || broken.length || missing.length || noProof.length || seenAsk.length || bare.length || check ? verdictAgain({ missing, broken, noProof, doubts: seenAsk, suspects: say, bare, check, printed, older }) : undefined;
+					return older || say || broken.length || missing.length || noProof.length || seenAsk.length || bare.length || check ? withSteps(verdictAgain({ missing, broken, noProof, doubts: seenAsk, suspects: say, bare, check, printed, older })) : undefined;
 				}
 			}, token);
 		} finally {
@@ -1804,10 +1814,12 @@ class OneAi {
 			const start = (whenSilent?: WhenSilent) => host.runCheck!(`${isOld && /\bOLD\b/.test(c) ? 'export OLD=1\n' : ''}${isOld && /\bpy(?:thon|test)/.test(c) ? NO_PYC : ''}${/\bANSWER\b/.test(c) ? `export ANSWER='${answer.replaceAll(`'`, `'\\''`)}'\n` : ''}${c}`, s, t, whenSilent);
 			return silent ? silent.run(start, isOld) : start();
 		};
+		let kept: readonly { readonly path: string; readonly copy: string }[] = [];
 		const result = await this.temporary.around(command, () => runTestAlone(host, runIt, {
 			id: 'of the finished work', command, timeoutSec: seconds, allBack: true, toldBeside: this.toldBeside, toldGone: this.toldGone,
 			// (what it made on the old files says nothing of the finished work)
 			...(this.itsFiles && !isOld ? { stays: { files: this.itsFiles.files, isPlace: (path: string) => !this.isInWork(path) && isInPlaces(path, this.temporary.made) } } : {}),
+			...(isOld || isWindows ? {} : { wrote: async (files: readonly string[]) => { kept = await this.copyOf(command, files, token); } }),
 			note: text => {
 				const kind = text.replace(/restore point \d+/g, 'a restore point');
 				if (!this.toldTries.has(kind)) {
@@ -1824,7 +1836,21 @@ class OneAi {
 		if (!result.changed.length && result.notRun === undefined && !result.timedOut) {
 			this.slow.add(command, text, result.ms);
 		}
-		return { result, built, plain: text, ms: result.ms, ...(result.timedOut ? { failed: `it was stopped after ${result.stoppedAfter ?? seconds} seconds` } : { code: result.exitCode }), text: `${text}${ended ? `\n${ended}` : ''}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.)` : ''}`, ...(result.changed.length || built.length ? { changes: true } : {}), ...(result.notRun !== undefined ? { isError: true } : {}) };
+		return { result, built, plain: text, ms: result.ms, ...(result.timedOut ? { failed: `it was stopped after ${result.stoppedAfter ?? seconds} seconds` } : { code: result.exitCode }), text: `${text}${ended ? `\n${ended}` : ''}${result.changed.length ? `\n(It changed ${someNames(result.changed)} in the project. That is not kept: the next command begins with the finished work again.${kept.length ? ` ${host.mask(copiesText(kept))}` : ''})` : ''}`, ...(result.changed.length || built.length ? { changes: true } : {}), ...(result.notRun !== undefined ? { isError: true } : {}) };
+	}
+
+	/**
+	 * AI-142: what a run of the check wrote into the project, before it is put back. The same command has its copies at the same
+	 * place each time: what reads them after the corrections finds the new ones. (Seen in a real run: the check of the project ran
+	 * for 11 minutes, its results went back, and 12 cases counted as not checked, since the file that was read was the old one.)
+	 */
+	private async copyOf(command: string, files: readonly string[], token: CancellationToken): Promise<readonly { readonly path: string; readonly copy: string }[]> {
+		const folder = `${this.copies}/${(stringHash(command, 0) >>> 0).toString(36)}`;
+		const all = files.filter(f => this.isInWork(f) && !isLikelySecretPath(f)).map(path => ({ path, as: this.inProject(path).replace(/^\/+/, '') })).filter(f => !f.as.split('/').includes('..'));
+		const copy = all.length ? copyCommand(folder, all) : '';
+		const r = copy ? await this.temporary.around(copy, () => this.host.runCheck!(copy, 30, token)).catch(() => undefined) : undefined;
+		const done = new Set(r?.output.split('\n').map(l => l.trim()).filter(l => /^\d+$/.test(l)).map(Number));
+		return all.flatMap(({ path, as }, i) => done.has(i) ? [{ path, copy: `${folder}/${as}` }] : []);
 	}
 
 	/** AI-104: the new files the tries of the look left in temporary places, and what was there before them. */

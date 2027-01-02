@@ -249,6 +249,47 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself\n\n"Not checked"/);
 	});
 
+	test('AI-142: what a run wrote into the project goes back; its copy is read instead, and shows what the work does', async () => {
+		const run = async (isCopied: boolean) => {
+			let copy = '';
+			const { b } = bench({
+				work: [act(write('/w/player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+				look: (_user, n) => n === 0 ? act(attempt(CHECK)) : n === 1 ? act(attempt(`cat ${copy || '/w/facts.json'}`), read('help.md'))
+					: { right: [{ case: '1.1', call: 2, quote: 'plays: true' }, { case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 3, quote: 'Press stop.' }, { ...REST, call: 2 }] }
+			}, {
+				folders: () => ['/w'],
+				runCheck: async command => {
+					const to = /^\[ -f '\/w\/facts\.json' \].* && cp -f '\/w\/facts\.json' '([^']+)' && echo 0$/.exec(command)?.[1];
+					copy = to && isCopied ? to : copy;
+					if (command === CHECK) {
+						b.save('/w/facts.json', 'plays: true\nstops: true');
+					}
+					return { exitCode: 0, output: to ? isCopied ? '0' : '' : command.includes('stat -c') ? `${Math.floor(Date.now() / 1000)}` : command === CHECK ? 'ALL STEPS DONE' : 'plays: true\nstops: true', ms: 1, changed: command === CHECK ? ['/w/facts.json'] : [] };
+				}
+			});
+			const r = await b.run(runOneAi);
+			return { copy, r, told: b.readBy('look', 1) };
+		};
+		const kept = await run(true);
+		assert.match(kept.copy, /^\/tmp\/anyagent-check-\w{8}\/\w+\/facts\.json$/);
+		assert.ok(kept.told.includes(`/w/facts.json -> ${kept.copy}`), kept.told);
+		assert.strictEqual(kept.r.finalText, 'It plays now.');
+		// (what stands at its old place is what was there before the run)
+		const old = await run(false);
+		assert.doesNotMatch(old.told, /is kept here/);
+		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself\n/);
+	});
+
+	test('AI-142: told to stop because of its steps and then asked for more, it reads how many it has', async () => {
+		const asked = async (turns: number) => {
+			const { b } = bench({ look: (_user, n) => n < turns ? act(read('help.md')) : { right: [] } });
+			await b.run(runOneAi);
+			return b.readBy('look', turns + 1);
+		};
+		assert.match(await asked(70), /You were told to stop investigating\. For these cases that does not hold: you have 2\d more steps now/);
+		assert.doesNotMatch(await asked(2), /told to stop/);
+	});
+
 	test('Continue: a case that is seen by looking stays one', async () => {
 		const first = bench({ look: LOOK, work: [WORK, say('It plays now.'), say('Nothing more.')] });
 		await first.b.run(runOneAi);

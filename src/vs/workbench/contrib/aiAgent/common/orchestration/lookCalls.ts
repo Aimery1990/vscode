@@ -63,6 +63,18 @@ export function textsRead(command: string): readonly string[] {
 	});
 }
 
+/** AI-142: more of them, or a larger one, are no results somebody reads line by line. */
+const MOST_KEPT = 20;
+const MOST_BYTES = 20_000_000;
+/**
+ * AI-142: copies what a run of the check wrote into the project, before it is put back, and prints the number of each that is
+ * there then. `files`: with the place each of them gets in `folder`.
+ */
+export const copyCommand = (folder: string, files: readonly { readonly path: string; readonly as: string }[]): string => files.slice(0, MOST_KEPT).map(({ path, as }, i) => {
+	const to = `${folder}/${as}`;
+	return `[ -f ${quoted(path)} ] && [ "$(wc -c < ${quoted(path)})" -le ${MOST_BYTES} ] && mkdir -p ${quoted(to.slice(0, to.lastIndexOf('/')))} && cp -f ${quoted(path)} ${quoted(to)} && echo ${i}`;
+}).join('; ');
+
 /** Whether all of them lie where nothing is put back: what a run has written is still there. */
 export const areLeft = (files: readonly IReadFile[]) => files.length > 0 && files.every(({ folders, path }) => isTemporary(path) || !/^[~/]/.test(path) && folders.some(f => isTemporary(`${f}/`)));
 /** (Linux first: there the other one prints something else, and says that it went well.) */
