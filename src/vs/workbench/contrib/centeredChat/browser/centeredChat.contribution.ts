@@ -100,7 +100,7 @@ class OpenDefaultBrowserTabAction extends Action2 {
 			icon: Codicon.globe,
 			f1: true,
 			keybinding: {
-				primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyB,
+				primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyN,
 				weight: KeybindingWeight.WorkbenchContrib
 			},
 			menu: {
