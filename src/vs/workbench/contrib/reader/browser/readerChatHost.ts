@@ -8,6 +8,7 @@ import { Disposable, DisposableStore, toDisposable } from '../../../../base/comm
 import { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CenteredChatWidget, ICenteredChatOpenContext } from '../../centeredChat/browser/centeredChatWidget.js';
+import { IReaderNotesTarget } from '../../centeredChat/browser/readerChatPick.js';
 import { IReaderMaterialProvider } from '../../centeredChat/browser/readerMaterialEntry.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
 import { READER_MIN_MESSAGES_HEIGHT } from '../common/reader.js';
@@ -36,6 +37,8 @@ export interface IReaderChatHostOptions {
 	 * chat sends no material and looks and behaves exactly as before.
 	 */
 	readonly material?: () => IReaderMaterialProvider;
+	/** Card 10: the Notes area, where messages picked in the chat become a note. */
+	readonly notes?: IReaderNotesTarget;
 	/** Card 10: {@link ReaderChatHost.leastHeight} changed (the settings were shown or hidden, an attachment, a longer text). */
 	readonly onDidChangeLeastHeight?: () => void;
 }
@@ -77,7 +80,7 @@ export class ReaderChatHost extends Disposable {
 		// DEMOW-0159 (items 3 and 4): the entry point of a Reader card: the chat is docked in the card's box, starts a NEW
 		// empty conversation of its own (the earlier ones stay in History) and does not take the focus when the ticket
 		// opens, so Cmd+Shift+P still opens the Command Palette. The right-hand panel keeps attachDocked + show.
-		this.widget.attachDockedForReader(this.host, { key: options.key });
+		this.widget.attachDockedForReader(this.host, { key: options.key, notes: options.notes });
 		// DEMOW-0159 (the chat understands the material): this card's chat knows the file the card shows now, so a
 		// question about it is answered from its text (the chip above the input names it).
 		this.materialProvider = options.material;

@@ -7,7 +7,7 @@ import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
-import { basename } from '../../../../base/common/resources.js';
+import { basename, relativePath } from '../../../../base/common/resources.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -20,7 +20,11 @@ import { IQuickNotesConversionService } from '../../quickNotes/browser/quickNote
 import { BUILT_IN_DEFAULT_TICKET_TYPE } from '../../quickNotes/common/quickNotesConversion.js';
 import { revealResourceInPane } from '../../workspacesExplorer/browser/workspaceRevealInPane.js';
 import { buildAskAiPrompt, makeNoteTitle } from '../common/reader.js';
-import { IReaderNoteEntry, TICKET_FILE_CANDIDATES, readNoteChildren, readNoteBodyText, addDescriptionLine, answerSection, noteDescription } from '../common/readerNotes.js';
+import { IReaderNoteEntry, TICKET_FILE_CANDIDATES, readNoteChildren, readNoteBodyText, addDescriptionLine, answerSection, noteDescription, chatNoteDescription, chatNoteTitle } from '../common/readerNotes.js';
+import { IPickedChatMessage } from '../../centeredChat/common/readerChatPick.js';
+import { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ticketDataEngine.js';
+import { IWorkspacesExplorerService } from '../../workspacesExplorer/common/workspacesExplorer.js';
+import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { encodeTicketDescription, replaceTicketReadmeDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderChatHost } from './readerChatHost.js';
@@ -68,7 +72,9 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 		@INotificationService private readonly notificationService: INotificationService,
 		@IQuickNotesConversionService private readonly conversionService: IQuickNotesConversionService,
 		@IViewsService private readonly viewsService: IViewsService,
-		@IEditorService private readonly editorService: IEditorService
+		@IEditorService private readonly editorService: IEditorService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
+		@IWorkspacesExplorerService private readonly workspacesExplorerService: IWorkspacesExplorerService
 	) { }
 
 	/** The menu of one selection; `host` is the widget that owns the menu. */
@@ -159,22 +165,54 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 				return;
 			}
 			const title = edited.trim() || suggested;
-			const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
-			const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
-			const result = await this.conversionService.createTicketFromText({
-				parent: ticketFolder,
-				ticketType: noteType?.id ?? 'note',
-				title,
-				description: noteDescription(text, context.fileName, context.page),
-				userRequest: 'Make a reading note from text selected in the Reader component.',
-				sourceLabel: `the Reader document${context.fileName ? ` "${context.fileName}"` : ''}`,
-				parentLabel: basename(ticketFolder)
-			});
-			host.refreshNotes?.(); // B5: the notes list shows the new note right away
-			this.notifyOpenedTicket(`Note ${result.ticketId} created under this ticket.`, result.folder, result.ticketId);
+			await this.createNote(host, title, noteDescription(text, context.fileName, context.page), 'Make a reading note from text selected in the Reader component.', `the Reader document${context.fileName ? ` "${context.fileName}"` : ''}`);
 		} catch (err) {
 			this.notificationService.error(`Could not make the note. Original error: ${(err as Error | undefined)?.message || String(err)}`);
 		}
+	}
+
+	private async createNote(host: Pick<IReaderMenuHost, 'ticketFolder' | 'refreshNotes'>, title: string, description: string, userRequest: string, sourceLabel: string): Promise<void> {
+		const types = await this.conversionService.getTicketTypes(undefined).catch(() => []);
+		const noteType = types.find(t => t.id.toLowerCase() === 'note') ?? types[0];
+		const result = await this.conversionService.createTicketFromText({
+			parent: host.ticketFolder,
+			ticketType: noteType?.id ?? 'note',
+			title,
+			description,
+			userRequest,
+			sourceLabel,
+			parentLabel: basename(host.ticketFolder)
+		});
+		host.refreshNotes?.(); // B5: the notes list shows the new note right away
+		this.notifyOpenedTicket(`Note ${result.ticketId} created under this ticket.`, result.folder, result.ticketId);
+	}
+
+	/** Card 10: one note of messages picked in the chat, without a question. False: it was not made (and the user was told). */
+	async makeChatNote(messages: readonly IPickedChatMessage[], from: { readonly fileName?: string; readonly page?: number }, host: Pick<IReaderMenuHost, 'ticketFolder' | 'refreshNotes'>): Promise<boolean> {
+		try {
+			await this.createNote(host, chatNoteTitle(messages), chatNoteDescription(messages, from.fileName, from.page), 'Make a note from messages selected in the Reader chat.', 'the Reader chat');
+			return true;
+		} catch (err) {
+			this.notificationService.error(`Could not make the note. Your messages are still selected. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+			return false;
+		}
+	}
+
+	/** Card 10: the new title and text of a note, written into its own ticket. */
+	async saveNote(note: IReaderNoteEntry, title: string, description: string): Promise<void> {
+		const root = await this.workspacesExplorerService.findWorkspaceRootUri(note.uri);
+		await this.instantiationService.createInstance(TicketDataEngine).updateTicket({
+			workspace_id: root.fsPath,
+			ticket_id: relativePath(root, note.uri) || note.id,
+			updates: { '/Title': title, '/Description': description },
+			worklog_record: {
+				user_request: 'Edit a note in the Reader component.',
+				update_summary: `Changed the title and text of note ${note.id} in the Reader.`,
+				update_details: `- Title: ${title}\n- Description: ${description.length} characters`,
+				update_conclusion: 'Note changed by the user.',
+				commit: null
+			}
+		}, { updateBy: 'User' });
 	}
 
 	/**

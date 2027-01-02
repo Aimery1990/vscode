@@ -284,10 +284,12 @@ try {
 		return { text, x: x0, y: y0 };
 	};
 	/** The whole layout of the card, in pixels: what the card and its boxes measure now. */
-	const layout = () => page.evaluate(() => {
+	const layout = () => page.evaluate(async () => {
 		const card = document.querySelector('.reader-widget');
 		if (!card) { return null; }
 		const box = e => { if (!e) { return null; } const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom), right: Math.round(r.right), scrollH: e.scrollHeight, clientH: e.clientHeight }; };
+		// card 10: the model picker is folded into the line under the input: shown first
+		card?.querySelector('.agent-central-reader-line[aria-expanded="false"]')?.click(); await new Promise(r => setTimeout(r, 300));
 		const q = s => card.querySelector(s);
 		// DEMOW-0159 (Notes cards): ONE column of small cards; the voice cards are cards in it
 		const list = q('.reader-notes-list');

@@ -11,7 +11,7 @@ import type { IFileStatWithMetadata, IFileContent, IReadFileOptions, IResolveFil
 import { readTicketReadmeDescription, decodeTicketDescription, encodeTicketDescription } from '../../workspacesExplorer/common/ticketDescription.js';
 import { decodeTicketFieldText } from '../../workspacesExplorer/common/ticketFieldStore.js';
 import { readTopLevelMetadata } from '../../workspacesExplorer/common/workspaceLifecycle.js';
-import { buildAskAiPrompt, makeNoteTitle } from './reader.js';
+import { buildAskAiPrompt, makeNoteTitle, readerSourceLabel } from './reader.js';
 
 /**
  * UI-178 Reader: reading a note back from its real ticket files (A2, B5, B6). A note is a Note child ticket of the
@@ -50,6 +50,37 @@ export interface IReaderNoteEntry {
 	 * sorts by it, earliest first.
 	 */
 	readonly createdAt?: number;
+	/** Card 10: the note was made of messages of the chat: its card shows their Markdown and has Edit. */
+	readonly fromChat?: boolean;
+}
+
+/** Card 10: the first line of a note made of chat messages, with its source after it. */
+const CHAT_NOTE_HEAD = 'Messages from the Reader chat';
+
+/** Card 10: the text of a note made of chat messages, in the order given, each with who said it. */
+export function chatNoteDescription(messages: readonly { readonly role: 'user' | 'assistant'; readonly text: string }[], fileName?: string, page?: number): string {
+	const text = messages.map(m => `**${m.role === 'user' ? 'You' : 'AI'}**\n\n${m.text}`.trim()).join('\n\n---\n\n');
+	return chatNoteWithText(`${CHAT_NOTE_HEAD} ${readerSourceLabel(fileName, page)}`.trim(), text);
+}
+
+/** Card 10: the title of a note made of chat messages: the first line of the first one, without its Markdown marks. */
+export function chatNoteTitle(messages: readonly { readonly text: string }[]): string {
+	return makeNoteTitle(firstNonEmptyLine(messages[0]?.text ?? '').replace(/^(?:#{1,6}\s+|>\s*|[-*]\s+)+/, '').replace(/\*\*(.+?)\*\*/g, '$1'));
+}
+
+/** Card 10: a note made of chat messages in its parts; undefined for every other note. */
+export function readChatNote(description: string): { readonly head: string; readonly source?: string; readonly page?: number; readonly text: string } | undefined {
+	const [head, ...rest] = (description ?? '').trim().split(/\r?\n/);
+	if (!head.startsWith(CHAT_NOTE_HEAD)) {
+		return undefined;
+	}
+	const source = head.slice(CHAT_NOTE_HEAD.length).trim().match(/^\(Source: (.+?)(?:, page (\d+))?\)$/);
+	return { head, source: source?.[1], page: source?.[2] ? Number(source[2]) : undefined, text: rest.join('\n').trim() };
+}
+
+/** Card 10: the description with another text under the same first line. */
+export function chatNoteWithText(head: string, text: string): string {
+	return `${head}\n\n${text}`.trim();
 }
 
 /**
@@ -237,9 +268,10 @@ export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileServ
 		const title = readTopLevelMetadata(ticketText, 'Title')?.trim() || headingTitleOf(ticketText) || firstNonEmptyLine(ticketText);
 		const body = await readNoteBodyText({ uri: folder, id, title, excerpt: '' }, fileService).catch(() => '');
 		// the excerpt is the first quote line of that body, the page and the source from its `page N` / `(Source: f)` mention
-		const excerpt = firstExcerptLine(body) || firstNonEmptyLine(body) || '';
-		const page = pageMentionIn(body);
-		const source = sourceNameIn(body);
+		const chat = readChatNote(body); // (its messages may name pages and sources of their own)
+		const excerpt = (chat ? firstNonEmptyLine(chat.text) : firstExcerptLine(body) || firstNonEmptyLine(body)) || '';
+		const page = chat ? chat.page : pageMentionIn(body);
+		const source = chat ? chat.source : sourceNameIn(body);
 		// DEMOW-0159 (Notes cards): the note's own creation time, from the real `- **Created At**: ...` field; the
 		// card list sorts by it. A missing field or a value that is not a date falls back to the folder's own
 		// modification time (a note the app just made still sorts at the bottom); only a note whose folder cannot
@@ -247,7 +279,7 @@ export async function readNoteMeta(folder: URI, fileService: IReaderNoteFileServ
 		const createdRaw = readTopLevelMetadata(ticketText, 'Created At');
 		const parsed = createdRaw ? Date.parse(createdRaw) : Number.NaN;
 		const createdAt = Number.isFinite(parsed) ? parsed : fallbackCreatedAt;
-		return { uri: folder, id, title, excerpt, page, source, ...(Number.isFinite(createdAt ?? Number.NaN) ? { createdAt } : {}) };
+		return { uri: folder, id, title, excerpt, page, source, ...(chat ? { fromChat: true } : {}), ...(Number.isFinite(createdAt ?? Number.NaN) ? { createdAt } : {}) };
 	} catch {
 		// a child that cannot be read is not a note (or its files are half-written)
 	}

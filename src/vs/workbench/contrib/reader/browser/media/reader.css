@@ -914,4 +914,173 @@
 .reader-widget.reader-stacked .reader-right > .monaco-sash {
 	display: none;
 }
+
+/* picked messages over the Notes area */
+.reader-notes-host {
+	position: relative;
+}
+
+.reader-notes-drop-hint {
+	position: absolute;
+	inset: 0;
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+	color: var(--vscode-editor-foreground);
+	font-size: 13px;
+	font-weight: 600;
+	background: color-mix(in srgb, var(--vscode-focusBorder) 28%, transparent);
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: -2px;
+}
+
+/* a note made of chat messages: its Markdown, and Edit beside Source */
+.reader-note-card-body.reader-note-card-markdown {
+	white-space: normal;
+}
+
+.reader-note-card:not(.reader-note-card-open) .reader-note-card-body.reader-note-card-markdown {
+	display: block;
+	max-height: 60px;
+}
+
+.reader-note-card-markdown > div > :first-child {
+	margin-top: 0;
+}
+
+.reader-note-card-markdown p {
+	margin: 4px 0;
+}
+
+.reader-note-card-markdown h1,
+.reader-note-card-markdown h2,
+.reader-note-card-markdown h3 {
+	margin: 6px 0 4px;
+	font-size: 13px;
+}
+
+.reader-note-card:has(> .reader-note-card-edit) > .reader-note-card-mynotes {
+	display: none; /* (everything is in the text) */
+}
+
+.reader-note-card-markdown hr {
+	margin: 8px 0;
+	border: none;
+	border-top: 1px solid var(--vscode-panel-border);
+}
+
+.reader-note-card-markdown table,
+.reader-note-card-markdown pre {
+	display: block;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.reader-note-card-edit {
+	position: absolute;
+	top: 6px;
+	right: 34px;
+	padding: 2px 8px;
+	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-button-secondaryBackground);
+	border: 1px solid transparent;
+	border-radius: 4px;
+	font-size: 11px;
+	line-height: 16px;
+	cursor: pointer;
+}
+
+.reader-note-card-edit:hover {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-note-card:has(> .reader-note-card-edit) > .reader-note-card-text {
+	padding-right: 0;
+}
+
+.reader-note-card:has(> .reader-note-card-edit) .reader-note-card-title {
+	min-height: 20px;
+	padding-right: 78px;
+}
+
+.reader-note-card-editing {
+	cursor: default;
+}
+
+.reader-note-card-editing > :not(.reader-note-editor) {
+	display: none;
+}
+
+.reader-note-editor {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.reader-note-editor-title,
+.reader-note-editor-text {
+	box-sizing: border-box;
+	width: 100%;
+	padding: 4px 6px;
+	color: var(--vscode-input-foreground);
+	background: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
+	border-radius: 4px;
+	font: inherit;
+	font-size: 12px;
+}
+
+.reader-note-editor-title {
+	font-weight: 600;
+}
+
+.reader-note-editor-text {
+	min-height: 60px;
+	resize: vertical;
+	line-height: 1.4;
+}
+
+.reader-note-editor-title:focus,
+.reader-note-editor-text:focus {
+	border-color: var(--vscode-focusBorder);
+	outline: none;
+}
+
+.reader-note-editor-message {
+	color: var(--vscode-errorForeground);
+	font-size: 11px;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.reader-note-editor-message:empty {
+	display: none;
+}
+
+.reader-note-editor-buttons {
+	display: flex;
+	gap: 6px;
+}
+
+.reader-note-editor-buttons button {
+	padding: 3px 12px;
+	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-button-secondaryBackground);
+	border: 1px solid transparent;
+	border-radius: 4px;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.reader-note-editor-buttons .reader-note-editor-save {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.reader-note-editor-buttons button:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
 /* ==== end of card 10 ==== */

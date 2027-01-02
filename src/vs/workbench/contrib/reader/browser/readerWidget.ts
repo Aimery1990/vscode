@@ -38,6 +38,8 @@ import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForF
 import { ReaderWebsiteView, type ReaderWebsiteAction } from './readerWebsiteView.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
+import type { IPickedChatMessage } from '../../centeredChat/common/readerChatPick.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import type { IReaderNoteEntry } from '../common/readerNotes.js';
 // DEMOW-0159 card 7: the sash the program already has (the line between the two columns of a card)
 import { Orientation, Sash } from '../../../../base/browser/ui/sash/sash.js';
@@ -50,6 +52,10 @@ export interface IReaderContextMenuService {
 	show(context: IReaderSelectionContext, host: IReaderMenuHost, x: number, y: number): void;
 	/** Appends a chat answer to one note (B6); resolves to the note's ticket id. */
 	addAnswerToNote?(selectedText: string, answer: string, host: IReaderMenuHost): Promise<string | undefined>;
+	/** Card 10: one note of messages picked in the chat. False: it was not made, and the user was told why. */
+	makeChatNote?(messages: readonly IPickedChatMessage[], from: { readonly fileName?: string; readonly page?: number }, host: Pick<IReaderMenuHost, 'ticketFolder' | 'refreshNotes'>): Promise<boolean>;
+	/** Card 10: writes a changed note into its own ticket; throws when that does not work. */
+	saveNote?(note: IReaderNoteEntry, title: string, description: string): Promise<void>;
 	/** The note list of one ticket (a driven check can call it). */
 	listNotes?(host: IReaderMenuHost): Promise<IReaderNoteEntry[]>;
 
@@ -375,6 +381,11 @@ export class ReaderWidget extends Disposable {
 			// DEMOW-0159 item 5: a card's Source button goes back to the source text in the document
 			onSourceClick: source => this.onSourceClick(source),
 			log: line => this.options.logService.info(line),
+			onSaveNote: (note, title, description) => this.contextMenus.saveNote!(note, title, description),
+			mayDiscard: async () => (await options.instantiationService.invokeFunction(accessor => accessor.get(IDialogService)).confirm({
+				message: 'Discard your changes to this note?', primaryButton: 'Discard', cancelButton: 'Keep Editing'
+			})).confirmed,
+			openLink: link => void options.instantiationService.invokeFunction(accessor => accessor.get(IOpenerService)).open(link),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y) // B8: the same menu in a card
 		});
 		this.chatHostWidget = new ReaderChatHost(this.chatHost, {
@@ -389,6 +400,7 @@ export class ReaderWidget extends Disposable {
 			// address and the text of the page), so a question about "this page" is answered from the page.
 			material: () => this.materialProvider(),
 			onDidChangeLeastHeight: () => this.applyRowLayout(),
+			notes: { element: this.notesHost, make: messages => this.makeChatNote(messages) },
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
 		this.tts = new ReaderTts({
@@ -969,6 +981,22 @@ export class ReaderWidget extends Disposable {
 		} catch {
 			return true; // the check failed: the file is treated as protected (its text stays out of the question)
 		}
+	}
+
+	private get contextMenus(): IReaderContextMenuService {
+		return this.options.instantiationService.invokeFunction(accessor => accessor.get(IReaderContextMenuService));
+	}
+
+	/** Card 10: one note of the messages picked in the chat; it names what the left column shows now. */
+	private async makeChatNote(messages: readonly IPickedChatMessage[]): Promise<boolean> {
+		const from = this.websiteShown ? { fileName: this.websiteSourceName() } : this.documentView.materialPosition();
+		const made = await this.contextMenus.makeChatNote!(messages, { fileName: from.fileName, page: (from as { page?: number }).page }, { ticketFolder: this.options.ticketFolder });
+		if (made) {
+			const now = readerCardsOnPage.get(this.cardId) ?? this; // (the page may have been drawn anew meanwhile)
+			await now.notesView.refresh();
+			now.notesHost.scrollIntoView({ block: 'nearest' });
+		}
+		return made;
 	}
 
 	/** The right-click menu of a selection (Ask AI / Make note / Read aloud / Make ticket...). */
