@@ -138,6 +138,9 @@ export class ReaderWebsiteView extends Disposable {
 	private selectionTimer: ReturnType<typeof setInterval> | undefined;
 	private layoutTimer: ReturnType<typeof setTimeout> | undefined;
 	private layoutTries = 0;
+	/** DEMOW-0159 card 8b: true while the page is hidden because no part of its box is visible (the card is scrolled
+	 *  far past the website); doLayout shows it again when the box comes back. */
+	private pageLayoutHidden = false;
 	private selectionBusy = false;
 
 	constructor(parent: HTMLElement, private readonly options: IReaderWebsiteViewOptions) {
@@ -291,8 +294,9 @@ export class ReaderWebsiteView extends Disposable {
 			this.forwardBtn.disabled = false;
 			return true;
 		} catch (err) {
-			// one plain sentence first, then the original error (the UI rules)
-			this.options.notificationService.error(`The website did not open. Original error: ${messageOf(err)}`);
+			// DEMOW-0159 card 8b: one plain sentence in the card first, then the original error (the UI rules).
+			// No notification in the corner: the card row already says it, so the same error is not reported twice.
+			this.showMessage(`The website did not open. Original error: ${messageOf(err)}`);
 			this.options.logService.warn(`[Reader] Website ${at.url} did not open: ${messageOf(err)}`);
 			return false;
 		}
@@ -398,8 +402,11 @@ export class ReaderWebsiteView extends Disposable {
 
 	/**
 	 * Scrolls the page to the passage a note was made from (the Source button of a note card) and centers it.
-	 * When the page changed and does not hold that passage any more, the page stays at its top and one plain sentence
-	 * says so. Resolves to true when the passage was found.
+	 * DEMOW-0159 card 8b: the passage is looked for across text nodes, so it is found when the selection ran over a
+	 * link, a bold run, a line break or any other inline split of the page text - the old search only looked inside
+	 * one text node and stopped at the top of the page with "The page changed" for a passage that was still there.
+	 * When the page really changed and does not hold that passage any more, the page stays at its top and one plain
+	 * sentence says so. Resolves to true when the passage was found.
 	 */
 	async revealText(passage: string): Promise<boolean> {
 		const text = (passage ?? '').replace(/\s+/g, ' ').trim();
@@ -412,16 +419,50 @@ export class ReaderWebsiteView extends Disposable {
 		try {
 			const found = await withTimeout(
 				this.playwrightService.invokeFunctionRaw<string>(`reader-${this.viewKey}`, this.viewKey,
-					`async (page, passage) => page.evaluate((needle) => {
+					`async (page, needle) => page.evaluate((needle) => {
+						const norm = s => String(s).toLowerCase().replace(/\\s+/g, ' ');
+						// a normalized index back to the index in the original text of a node (whitespace collapsed)
+						const mapBack = (s, i) => {
+							let j = 0, k = 0, sawSpace = false;
+							while (k < i && j < s.length) {
+								const ch = s[j];
+								if (/\\s/.test(ch)) { if (!sawSpace) { k++; sawSpace = true; } } else { k++; sawSpace = false; }
+								j++;
+							}
+							return j;
+						};
 						const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+						const parts = [];
 						let node;
 						while ((node = walker.nextNode())) {
-							const value = String(node.textContent || '').toLowerCase().replace(/\\s+/g, ' ');
-							if (value.includes(needle)) {
-								const host = node.parentElement || document.body;
-								host.scrollIntoView({ block: 'center' });
-								return 'found';
+							const value = norm(node.textContent || '');
+							if (value) { parts.push({ node, value }); }
+						}
+						// the passage may cross node boundaries (a link, a bold run, a line break splits the text);
+						// try both joins of the node texts: with no separator (a word split mid-word) and with a
+						// single space (separate blocks)
+						for (const sep of ['', ' ']) {
+							const starts = [];
+							let full = '';
+							for (const p of parts) { starts.push(full.length); full += p.value + sep; }
+							const at = full.indexOf(needle);
+							if (at < 0) { continue; }
+							let si = 0;
+							for (let i = 0; i < parts.length; i++) { if (starts[i] <= at) { si = i; } }
+							let ei = si;
+							for (let i = 0; i < parts.length; i++) { if (starts[i] <= at + needle.length - 1) { ei = i; } }
+							const sp = parts[si], ep = parts[ei];
+							const so = String(sp.node.textContent || ''), eo = String(ep.node.textContent || '');
+							const range = document.createRange();
+							range.setStart(sp.node, Math.min(mapBack(so, at - starts[si]), so.length));
+							range.setEnd(ep.node, Math.min(mapBack(eo, at + needle.length - 1 - starts[ei]), eo.length));
+							const r = range.getBoundingClientRect();
+							if (r.height <= 0) {
+								(sp.node.parentElement || document.body).scrollIntoView({ block: 'center' });
+							} else if (r.top < 0 || r.bottom > window.innerHeight) {
+								window.scrollBy(0, r.top - (window.innerHeight - Math.min(r.height, window.innerHeight)) / 2);
 							}
+							return 'found';
 						}
 						window.scrollTo(0, 0);
 						return 'missing';
@@ -571,23 +612,57 @@ export class ReaderWebsiteView extends Disposable {
 	}
 
 	/** Places the page over its box (viewport coordinates, the way the program's own browser places it) and keeps the
-	 *  box measured: a box that has no size yet is looked at again on the next frames. */
+	 *  box measured: a box that has no size yet is looked at again on the next frames.
+	 *  DEMOW-0159 card 8b: the page is laid out in the part of the box that is REALLY visible now - the box cut by
+	 *  every ancestor that clips (the card's own scrolling area, the workbench parts) and by the window itself - so a
+	 *  scrolled ticket never lets the page cover the tab bar, the window top, the status bar, another card or a side
+	 *  panel. When no part of the box is visible (the card is scrolled far past the website) the page is only hidden,
+	 *  not re-loaded: scrolling back shows it where it was. The height of the view is the visible height, the width
+	 *  stays the box's own width whenever the box fits the window, so the content of the page does not re-flow while
+	 *  the card scrolls. */
 	private async doLayout(): Promise<void> {
 		if (!this.created || !this.pageVisible) {
 			return;
 		}
-		const rect = this.pageHost.getBoundingClientRect();
-		if ((rect.width <= 0 || rect.height <= 0) && this.layoutTries < 3) {
+		const hostRect = this.pageHost.getBoundingClientRect();
+		if ((hostRect.width <= 0 || hostRect.height <= 0) && this.layoutTries < 3) {
 			this.layoutTries += 1;
 			setTimeout(() => void this.doLayout(), 16);
 			return;
 		}
 		this.layoutTries = 0;
+		const rect = this.visiblePageRect(hostRect);
+		// what the layout does now, so a check of the program can see it (data attributes of the box, like
+		// `readerPageVisible` above: no look of the card changes, and the page itself is not asked)
+		this.pageHost.dataset.readerLayoutRect = rect
+			? `${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`
+			: 'none';
+		this.pageHost.dataset.readerLayoutHidden = String(!rect);
+		if (!rect) {
+			// no part of the box is visible: the page is hidden (it keeps its place, it is not re-loaded)
+			if (!this.pageLayoutHidden) {
+				this.pageLayoutHidden = true;
+				try {
+					await this.browserViewService.setVisible(this.viewKey, false);
+				} catch (err) {
+					this.options.logService.warn(`[Reader] The page of the card was not hidden while the card scrolled past it: ${messageOf(err)}`);
+				}
+			}
+			return;
+		}
+		if (this.pageLayoutHidden) {
+			this.pageLayoutHidden = false;
+			try {
+				await this.browserViewService.setVisible(this.viewKey, true);
+			} catch (err) {
+				this.options.logService.warn(`[Reader] The page of the card was not shown again while the card scrolled back: ${messageOf(err)}`);
+			}
+		}
 		try {
 			await this.browserViewService.layout(this.viewKey, {
 				windowId: mainWindow.vscodeWindowId,
-				x: Math.round(rect.left),
-				y: Math.round(rect.top),
+				x: Math.round(rect.x),
+				y: Math.round(rect.y),
 				width: Math.round(rect.width),
 				height: Math.round(rect.height),
 				zoomFactor: getZoomFactor(mainWindow),
@@ -596,6 +671,38 @@ export class ReaderWebsiteView extends Disposable {
 		} catch (err) {
 			this.options.logService.warn(`[Reader] The page of the card was not laid out: ${messageOf(err)}`);
 		}
+	}
+
+	/** The part of the page box that is really visible now (DEMOW-0159 card 8b): the box itself cut by the window
+	 *  and by every ancestor that clips its content (a computed overflow that is not `visible`), so the page never
+	 *  draws outside the card. undefined when no part of the box is visible. */
+	private visiblePageRect(hostRect: { left: number; top: number; width: number; height: number }): { x: number; y: number; width: number; height: number } | undefined {
+		let rect = { x: hostRect.left, y: hostRect.top, width: hostRect.width, height: hostRect.height };
+		const cut = (r: { left: number; top: number; width: number; height: number }): void => {
+			const left = Math.max(rect.x, r.left);
+			const top = Math.max(rect.y, r.top);
+			const right = Math.min(rect.x + rect.width, r.left + r.width);
+			const bottom = Math.min(rect.y + rect.height, r.top + r.height);
+			rect = { x: left, y: top, width: right - left, height: bottom - top };
+		};
+		// the window itself (the tab bar and the status bar live inside it; the workbench parts below clip too)
+		cut({ left: 0, top: 0, width: mainWindow.innerWidth, height: mainWindow.innerHeight });
+		// every ancestor that clips: from the page box up to the top of the document
+		let node: HTMLElement | null = this.pageHost.parentElement;
+		while (node) {
+			let overflow: string | undefined;
+			try {
+				overflow = mainWindow.getComputedStyle(node).overflow;
+			} catch {
+				overflow = undefined; // no style here (a stand-in node): the box itself is the clip
+			}
+			if (overflow !== 'visible') {
+				const r = node.getBoundingClientRect();
+				cut({ left: r.left, top: r.top, width: r.width, height: r.height });
+			}
+			node = node.parentElement;
+		}
+		return rect.width > 0 && rect.height > 0 ? rect : undefined;
 	}
 
 	/** Looks at the selection of the page while it is shown, so the four buttons are grey exactly while nothing is
