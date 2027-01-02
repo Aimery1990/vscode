@@ -348,4 +348,10 @@ suite('DEMOW-0159 card 8 helpers: the website in the left column of a Reader car
 		assert.strictEqual(readerWebsiteUrlIn(''), undefined);
 		assert.strictEqual(readerWebsiteUrlIn(undefined), undefined);
 	});
+
+	test('readerWebsiteUrlIn keeps brackets of an address, and takes off a `)` no `(` of the address opens', () => {
+		assert.strictEqual(readerWebsiteUrlIn('Reader Home — Page Three — http://127.0.0.1:8080/wiki/Reader_(book)'), 'http://127.0.0.1:8080/wiki/Reader_(book)', 'an address with brackets keeps them whole');
+		assert.strictEqual(readerWebsiteUrlIn('http://127.0.0.1:8080/wiki/Reader_(book))'), 'http://127.0.0.1:8080/wiki/Reader_(book)', 'a `)` at the end that no `(` opens is not part of the address');
+		assert.strictEqual(readerWebsiteUrlIn('Reader (book) — https://en.wikipedia.org/wiki/Reader_(book)'), 'https://en.wikipedia.org/wiki/Reader_(book)', 'a wiki name with brackets comes back whole');
+	});
 });

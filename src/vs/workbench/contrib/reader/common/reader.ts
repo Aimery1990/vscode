@@ -184,8 +184,17 @@ export function readerWebsiteLabel(title: string | undefined, url: string | unde
  * website source from a file source. Pure text, no DOM.
  */
 export function readerWebsiteUrlIn(label: string | undefined): string | undefined {
-	const match = (label ?? '').match(/https?:\/\/[^\s—()]+/i);
-	return match ? match[0] : undefined;
+	// the address may hold brackets (a wiki page name like `Reader_(book)`); a `)` at its end that no `(` of the address
+	// opens is not part of it (the label can go on after the address)
+	const match = (label ?? '').match(/https?:\/\/[^\s—]+/i);
+	if (!match) {
+		return undefined;
+	}
+	let url = match[0];
+	while (url.endsWith(')') && (url.match(/\)/g)?.length ?? 0) > (url.match(/\(/g)?.length ?? 0)) {
+		url = url.slice(0, -1);
+	}
+	return url;
 }
 
 /**

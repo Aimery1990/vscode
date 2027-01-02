@@ -15,6 +15,9 @@
 //                       on the right, both named by the title of the page and its address.
 //   site4_source      - the File dropdown goes back to book.pdf and the Source button of that note is pressed: the left
 //                       column shows the page again with the passage in view.
+//   parenSource       - a page whose address holds brackets (`/wiki/Reader_(book)`) is opened, a note is made from a
+//                       selection in it and its Source is pressed: the whole address comes back (it was cut at the `(`
+//                       before) and the dropdown stands on the website entry, not on book.pdf.
 //   site5_scroll_menu - the whole ticket is scrolled up and down and the command palette and the File dropdown are
 //                       opened: the page stays inside its box and no overlay is covered by it.
 //   site6_tab_away    - another tab is opened and the ticket comes back: the page keeps its place and the little site
@@ -131,6 +134,11 @@ const siteServer = http.createServer((req, res) => {
 	if (at === '/two') {
 		res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
 		res.end(pageHtml('Reader Home — Page Two', '', '/', 'Back to page one'));
+		return;
+	}
+	if (at === '/wiki/Reader_(book)') {
+		res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+		res.end(pageHtml('Reader Home — Page Three', '', '/', 'Back to page one'));
 		return;
 	}
 	res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -503,7 +511,9 @@ try {
 		const right = after.websiteVisible && boxOk && inside && other && got > 0 && /127\.0\.0\.1/.test(after.url ?? '')
 			&& (cdp.available ? !!pageSide.title && (pageSide.textLength ?? 0) > 500 : true)
 			&& (after.actions ?? []).length === 4 && (after.navButtons ?? []).length === 3
-			&& (after.actions ?? []).every(a => a.disabled); // nothing is selected yet: the four buttons are grey
+			&& (after.actions ?? []).every(a => a.disabled) // nothing is selected yet: the four buttons are grey
+			// the dropdown stands on the website the left column shows now, not on the first file (book.pdf)
+			&& after.file === `website:${after.url}`;
 		return { right, panels, order, before: { left: before.left, right: before.right }, after, cdp: pageSide, pagePicture, siteRequests: site.requests.length, hitsFirstPage: got };
 	});
 
@@ -604,6 +614,40 @@ try {
 		const passage = cdp?.available ? await cdp.eval(`window.__passageInView('MARKER-ALPHA-7Q')`) : null;
 		const right = onSite.websiteVisible && /127\.0\.0\.1/.test(onSite.url ?? '') && !!(passage && passage.found) && !!passage && passage.top >= -10 && passage.bottom <= passage.height + 10;
 		return { right, sourcePicture, onFileShown: { website: onFile.websiteVisible, file: onFile.file }, onSiteShown: { website: onSite.websiteVisible, url: onSite.url, box: onSite.pageBox }, passage };
+	});
+
+	// --- 4b: a page whose address holds brackets keeps the whole address when its note Source is pressed ----------------
+	await rec('parenSource', async () => {
+		if (!cdp?.available) { return { right: false, error: `no CDP page target for the site: ${JSON.stringify(cdp?.targets ?? cdp)}` }; }
+		const box = page.locator('.reader-primitive-card .reader-website-url:visible').first();
+		if (!(await box.count())) { return { right: false, error: 'no address box in the card' }; }
+		const parenUrl = `http://127.0.0.1:${SITE_PORT}/wiki/Reader_(book)`;
+		await box.click({ timeout: 8000 }); await box.fill(parenUrl); await box.press('Enter');
+		await sleep(6000);
+		const onParen = await cardLook();
+		const pagePicture = await pageShot('site-4c-paren-page');
+		const selected = await cdp.eval('window.__selectMarker()');
+		await sleep(2500); // the selection of the page is watched: the four buttons follow it
+		const noteBtn = page.locator('.reader-primitive-card .reader-website-bar .reader-website-action:has-text("Make note"):not([disabled])').first();
+		if (!(await noteBtn.count())) { return { right: false, error: 'the Make note button is grey on the page with brackets in its address', selected, onParen }; }
+		await noteBtn.click({ timeout: 8000 }); await sleep(3000);
+		// Make note asks for the title of the new note: the suggested one is kept (Enter)
+		const titleBox = page.locator('.quick-input-widget input:visible').first();
+		if (await titleBox.isVisible().catch(() => false)) { await titleBox.press('Enter'); }
+		// the note of this page appears; its Source button goes back to the page at the passage: the address keeps its
+		// brackets (it was cut at the `(` before) and the dropdown stands on the website entry
+		const sourceBtn = page.locator('.reader-primitive-card .reader-note-card-source[title*="Reader_"]:visible').first();
+		await sourceBtn.waitFor({ state: 'visible', timeout: 25000 }).catch(() => { });
+		const titles = await page.evaluate(() => [...document.querySelectorAll('.reader-primitive-card .reader-note-card-source')].map(b => b.title));
+		if (!(await sourceBtn.count())) { return { right: false, error: 'no Source button of the page with brackets in its address', selected, titles }; }
+		await sourceBtn.click({ timeout: 8000 }); await sleep(6000);
+		const after = await cardLook();
+		await h.shot('site-4d-paren-source');
+		const passage = await cdp.eval(`window.__passageInView('MARKER-ALPHA-7Q')`);
+		const right = onParen.websiteVisible && (onParen.url ?? '') === parenUrl && after.websiteVisible && (after.url ?? '') === parenUrl
+			&& after.file === `website:${parenUrl}`
+			&& !!passage && passage.found && passage.top >= -10 && passage.bottom <= passage.height + 10;
+		return { right, parenUrl, onParen: { url: onParen.url, file: onParen.file, websiteVisible: onParen.websiteVisible }, after: { url: after.url, file: after.file, websiteVisible: after.websiteVisible }, passage, pagePicture };
 	});
 
 	// --- 5: scrolling the whole ticket and the overlays ------------------------------------------------------------------

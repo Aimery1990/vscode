@@ -603,15 +603,19 @@ export class ReaderWidget extends Disposable {
 			option.value = READER_WEBSITE_OPTION + s.url;
 		}
 		// what it shows: a website when the card shows one now (the address it saved, or the first one), otherwise a
-		// file - the preferred one, the saved one or the first
+		// file - the preferred one, the saved one or the first. The dropdown stands on that entry: it shows what the
+		// left column shows now, not only its first option (a website was still listed on book.pdf before).
 		const saved = sites.find(s => s.url === this.value.websiteUrl);
 		if ((this.websiteShown || saved) && sites.length) {
-			return READER_WEBSITE_OPTION + (saved?.url ?? sites[0].url);
+			const at = READER_WEBSITE_OPTION + (saved?.url ?? sites[0].url);
+			this.fileSelect.value = at;
+			return at;
 		}
 		if (!this.knownFiles.length) {
 			return undefined; // a website the card cannot open any more and no file: the empty look
 		}
 		const shown = preferred && this.knownFiles.some(f => f.name === preferred) ? preferred : (this.value.fileName && this.knownFiles.some(f => f.name === this.value.fileName) ? this.value.fileName : this.knownFiles[0].name);
+		this.fileSelect.value = shown;
 		return shown;
 	}
 

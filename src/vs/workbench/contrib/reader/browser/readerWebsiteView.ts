@@ -497,8 +497,13 @@ export class ReaderWebsiteView extends Disposable {
 			// page that is tracked, so this page of the card is tracked here (a card that reads files never tracks one)
 			void this.playwrightService.startTrackingPage(this.viewKey)
 				.catch(err => this.options.logService.warn(`[Reader] The page of the card was not readied for its text: ${messageOf(err)}`));
+			this.currentUrl = url;
+		} else if (readerWebsiteCanonical(this.currentUrl) !== readerWebsiteCanonical(url)) {
+			// the view is there already and its page shows another page: the address typed in the box is opened in this
+			// same page (never a new tab). A page that already shows this address is left as it is: no reload.
+			await this.browserViewService.loadURL(this.viewKey, url);
+			this.currentUrl = url;
 		}
-		this.currentUrl = url;
 		this.options.onUrlChange?.(url);
 		await this.applyVisibility();
 		this.scheduleLayout();
