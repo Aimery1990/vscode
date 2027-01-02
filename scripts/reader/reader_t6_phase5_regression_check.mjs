@@ -142,11 +142,13 @@ try {
 		await clickMenuItem(label);
 	};
 	const quickInputValue = () => page.evaluate(() => document.querySelector('.quick-input-widget input')?.value ?? null);
-	const widgetState = () => page.evaluate(() => {
+	const widgetState = () => page.evaluate(async () => {
 		const roots = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width);
 		const r = roots.at(-1);
 		if (!r) { return null; }
 		const chat = r.querySelector('.reader-chat-host');
+		// card 10: the model picker is folded into the line under the input: shown first
+		chat?.querySelector('.agent-central-reader-line[aria-expanded="false"]')?.click(); await new Promise(r => setTimeout(r, 300));
 		const cr = chat?.getBoundingClientRect();
 		const inside = e => { if (!e || !cr) { return false; } const b = e.getBoundingClientRect(); return b.left >= cr.left - 1 && b.right <= cr.right + 1 && b.top >= cr.top - 1 && b.bottom <= cr.bottom + 1; };
 		return {

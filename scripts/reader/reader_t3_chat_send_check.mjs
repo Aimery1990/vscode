@@ -83,11 +83,13 @@ const seededStorage = {
 
 // the geometry of the card's chat box: the box itself, the messages list, the input area, the input box,
 // the Send button and the model picker, each as a rect, plus whether each child is fully inside the box
-const chatGeom = () => {
+const chatGeom = async () => {
 	const w = [...document.querySelectorAll('.reader-widget')].filter(e => e.getBoundingClientRect().width).at(-1);
 	if (!w) { return null; }
 	const chat = w.querySelector('.reader-chat-host');
 	if (!chat) { return null; }
+	// card 10: the model picker is folded into the line under the input: shown first
+	chat?.querySelector('.agent-central-reader-line[aria-expanded="false"]')?.click(); await new Promise(r => setTimeout(r, 300));
 	const r = chat.getBoundingClientRect();
 	const rect = e => { const b = e.getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height), bottom: Math.round(b.bottom), right: Math.round(b.right) }; };
 	const inside = e => { const b = e.getBoundingClientRect(); return b.left >= r.left - 1 && b.right <= r.right + 1 && b.top >= r.top - 1 && b.bottom <= r.bottom + 1; };

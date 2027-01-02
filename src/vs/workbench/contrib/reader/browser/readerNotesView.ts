@@ -10,7 +10,10 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import type { IReaderSelectionContext } from './readerDocumentView.js';
-import { IReaderNoteEntry, noteBodySections, noteCardText, readNoteChildren, readNoteBodyText, splitMyNotesSection } from '../common/readerNotes.js';
+import { IReaderNoteEntry, noteBodySections, noteCardText, readChatNote, chatNoteWithText, readNoteChildren, readNoteBodyText, splitMyNotesSection } from '../common/readerNotes.js';
+import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
+import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { ReaderNoteEditor } from './readerNoteEditor.js';
 import { IReaderAudioClip } from '../common/reader.js';
 import { ReaderAudioPlayer } from './readerTts.js';
 import { readerReadings } from './readerReadings.js';
@@ -68,6 +71,12 @@ export interface IReaderNotesViewOptions {
 	readonly onSourceClick?: (source: { fileName?: string; page?: number; text?: string }) => void;
 	/** A right-click in a card with the selection context (B8: the same Reader menu). */
 	readonly onContextMenu?: (context: IReaderSelectionContext, x: number, y: number) => void;
+	/** Card 10: writes a changed note into its ticket (only notes made of chat messages can be changed in their card). */
+	readonly onSaveNote?: (note: IReaderNoteEntry, title: string, description: string) => Promise<void>;
+	/** Card 10: asks whether the changed words of a note may go. */
+	readonly mayDiscard?: () => Promise<boolean>;
+	/** Card 10: opens a link in a note. */
+	readonly openLink?: (link: string) => void;
 	/** Where a voice card's row draw writes its start facts (diagnostic lines). */
 	readonly log?: (line: string) => void;
 }
@@ -100,6 +109,9 @@ const notesListStates = new Map<string, INotesListState>();
  * click that refreshes the notes).
  */
 const notesOpenStates = new Map<string, Set<string>>();
+
+/** Card 10: the notes being edited, by card id and note id: the box and what is written in it stay when the card is drawn again. */
+const noteEditors = new Map<string, ReaderNoteEditor>();
 
 /** The open-card set of one card (created on first use). */
 function openCardsFor(cardId: string): Set<string> {
@@ -301,6 +313,7 @@ export class ReaderNotesView extends Disposable {
 			player.dispose();
 		}
 		this.audioPlayers = [];
+		const typing = [...noteEditors.values()].find(editor => editor.hasFocus && this.listHost.contains(editor.element));
 		clearNode(this.listHost);
 		if (this.disposed) {
 			return;
@@ -404,6 +417,7 @@ export class ReaderNotesView extends Disposable {
 		if (this.options.cardId && this.notesRead) {
 			notesListStates.set(this.options.cardId, { keys, top: this.listHost.scrollTop });
 		}
+		typing?.focus();
 		// DEMOW-0159: the note bodies load one by one (a "Loading..." placeholder first); while they fill in the
 		// list grows and the scroll set above can be clamped. Every card that finishes loading puts the list back
 		// to this place, so the position the render chose stands when the content is there.
@@ -489,7 +503,8 @@ export class ReaderNotesView extends Disposable {
 			const source = append(card, this.makeSourceButton(note.source, note.page));
 			this.listDisposables.add(addDisposableListener(source, EventType.CLICK, e => {
 				e.stopPropagation(); // the Source button does not expand or fold the card (item 5)
-				this.options.onSourceClick?.({ fileName: note.source, page: note.page, text: note.excerpt || note.title });
+				// (the words of a chat are not in the document: its note goes to the page alone)
+				this.options.onSourceClick?.({ fileName: note.source, page: note.page, text: note.fromChat ? undefined : note.excerpt || note.title });
 			}));
 		}
 		const text = append(card, $('div.reader-note-card-text'));
@@ -505,6 +520,12 @@ export class ReaderNotesView extends Disposable {
 			if (this.disposed || !card.isConnected) {
 				return;
 			}
+			const chat = note.fromChat ? readChatNote(read) : undefined;
+			if (chat) {
+				this.fillChatCard(card, body, note, chat);
+				this.afterBody();
+				return;
+			}
 			const split = splitMyNotesSection(read || note.excerpt || '(empty note)');
 			// DEMOW-0159 (items 6 and 7): the card shows the quote without its `>` prefix (it starts at the left
 			// edge) and without the `(Source: ...)` line (the Source button's tooltip says the source alone); the
@@ -517,12 +538,60 @@ export class ReaderNotesView extends Disposable {
 			}
 			// DEMOW-0159 (A): the body filled in, the list grew; the card that just arrived stays fully in view and the
 			// list stands where the render chose it — and when the user has scrolled the list, it stays where the user put it
-			this.scrollFreshIntoView();
-			if (this.pendingTop !== undefined && (!this.userScrolled || this.freshUserNote)) {
-				this.setTop(this.pendingTop);
-			}
+			this.afterBody();
 		})();
 		return card;
+	}
+
+	private afterBody(): void {
+		this.scrollFreshIntoView();
+		if (this.pendingTop !== undefined && (!this.userScrolled || this.freshUserNote)) {
+			this.setTop(this.pendingTop);
+		}
+	}
+
+	/** Card 10: a note made of chat messages: their Markdown, and Edit, which changes title and text in the card. */
+	private fillChatCard(card: HTMLElement, body: HTMLElement, note: IReaderNoteEntry, chat: { readonly head: string; readonly text: string }): void {
+		const openLink = this.options.openLink;
+		const text = this.listDisposables.add(renderMarkdown(new MarkdownString(chat.text), openLink ? { actionHandler: link => openLink(link) } : {}));
+		body.replaceChildren(text.element);
+		body.classList.add('reader-note-card-markdown');
+		if (!this.options.onSaveNote) {
+			return;
+		}
+		const key = `${this.options.cardId ?? ''}|${note.id}`;
+		const edit = append(card, $<HTMLButtonElement>('button.reader-note-card-edit', { type: 'button', title: 'Change the title and the text of this note' }));
+		edit.textContent = 'Edit';
+		const open = (editor: ReaderNoteEditor) => {
+			noteEditors.set(key, editor);
+			editor.host = {
+				save: (title, changed) => this.options.onSaveNote!(note, title, chatNoteWithText(chat.head, changed)),
+				mayDiscard: async () => await this.options.mayDiscard?.() ?? true,
+				close: () => {
+					noteEditors.delete(key);
+					editor.element.remove();
+					card.classList.remove('reader-note-card-editing');
+					void this.refresh();
+				}
+			};
+			card.classList.add('reader-note-card-editing');
+			append(card, editor.element);
+		};
+		this.listDisposables.add(addDisposableListener(edit, EventType.CLICK, e => {
+			e.stopPropagation();
+			const editor = new ReaderNoteEditor({ title: note.title, text: chat.text });
+			open(editor);
+			editor.fitInto(this.listHost.clientHeight);
+			editor.focus();
+			const list = this.listHost.getBoundingClientRect(), r = card.getBoundingClientRect();
+			if (r.bottom > list.bottom || r.top < list.top) {
+				this.setTop(this.listHost.scrollTop + r.top - list.top);
+			}
+		}));
+		const editing = noteEditors.get(key);
+		if (editing) {
+			open(editing);
+		}
 	}
 
 	/** One voice card: the reading aloud player (play / pause + the words it speaks) in a card, Source button top right. */
@@ -622,6 +691,9 @@ export class ReaderNotesView extends Disposable {
 			}
 		}));
 		this.listDisposables.add(addDisposableListener(card, EventType.CONTEXT_MENU, e => {
+			if (card.classList.contains('reader-note-card-editing')) {
+				return; // (the text box has its own menu)
+			}
 			const selection = selectionTextIn(card) || firstLineTextIn(card);
 			if (!selection) {
 				return;

@@ -50,6 +50,8 @@ import { drawSkillChips, ISkillPickHost, pickSkills, showSkillPicker } from '../
 import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillPlaceOfChat } from '../../skills/common/skillText.js';
 // DEMOW-0159 (the chat understands the material): the entry a Reader card hands this chat (see readerMaterialEntry.ts)
 import { IReaderLineParts, readerLineText, readerLineTooltip } from '../common/readerChatLine.js';
+import { pickedText } from '../common/readerChatPick.js';
+import { IReaderNotesTarget, ReaderChatPick } from './readerChatPick.js';
 import { IReaderMaterialProvider, IReaderMaterialSend, READER_MATERIAL_TOOL, READER_MATERIAL_TOOL_DEF, readerMaterialSystemPrompt } from './readerMaterialEntry.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
@@ -2875,8 +2877,9 @@ export class CenteredChatWidget extends Disposable {
 	 *     Palette (a click into the input box, or "Ask AI", still puts the cursor there and typing works as usual).
 	 * The floating panel and the side bar view keep `attachDocked` + `show` and look and behave exactly as before.
 	 */
-	public attachDockedForReader(host: HTMLElement, options?: { readonly key?: string }): void {
+	public attachDockedForReader(host: HTMLElement, options?: { readonly key?: string; readonly notes?: IReaderNotesTarget }): void {
 		this.readerKey = (options?.key ?? '').trim() || undefined;
+		this.readerNotes = options?.notes;
 		this.inReader = true;
 		this.attachDocked(host);
 		this.show();
@@ -2885,6 +2888,9 @@ export class CenteredChatWidget extends Disposable {
 	/** Reader card 10: this chat is inside a Reader card: no "Agent Central" in its header, its chips and pickers fold into one line. */
 	private inReader = false;
 	private readerLine: HTMLButtonElement | undefined;
+	/** Picks messages for a note, and the place the note goes to. */
+	private readerPick: ReaderChatPick | undefined;
+	private readerNotes: IReaderNotesTarget | undefined;
 	private inputArea: HTMLElement | undefined;
 
 	/** The line under the input (only in a Reader card): a click shows the chips and the pickers, a click again folds them away. */
@@ -3500,6 +3506,10 @@ export class CenteredChatWidget extends Disposable {
 		this.inputArea = inputArea;
 		if (this.inReader) {
 			this.addReaderLine(inputArea, controlsRow);
+			if (this.messagesContainer && this.readerNotes) {
+				this.readerPick = this.viewDisposables.add(new ReaderChatPick(this.messagesContainer, inputArea, this.readerNotes));
+				this.viewDisposables.add(toDisposable(() => { this.readerPick = undefined; }));
+			}
 		}
 
 		// CI-210: "/" lists "/skills" and the installed skills
@@ -4572,6 +4582,7 @@ export class CenteredChatWidget extends Disposable {
 			// UI-131: another chat opens at its latest message
 			this.messagesScroll = undefined;
 			this.messageDisposables.clear();
+			this.readerPick?.clear();
 			list.textContent = '';
 			this.shownMessages = this.shownWebReply = undefined;
 		}
@@ -4610,6 +4621,7 @@ export class CenteredChatWidget extends Disposable {
 					e.stopPropagation();
 					this.copyToClipboard(withoutFocusContext(msg.content), copyBtn);
 				};
+				this.readerPick?.add(userMsg, copyBtn, () => ({ role: 'user', text: pickedText('user', msg.content) }));
 			} else {
 				const aiMsg = append(parent, $('.centered-chat-msg.centered-chat-msg-ai.centered-chat-msg-record'));
 				if (msg.modelBadge) {
@@ -4679,6 +4691,7 @@ export class CenteredChatWidget extends Disposable {
 					// CI-175: the shortened tool texts are copied in full
 					this.copyToClipboard(expandFullTexts(msg.content, msg.fullTexts), copyBtn);
 				};
+				this.readerPick?.add(aiMsg, copyBtn, () => ({ role: 'assistant', text: pickedText('assistant', msg.content, msg.said) }));
 				this.renderAnswerExtras(aiMsg, session.id, msg);
 			}
 		};
@@ -4708,6 +4721,7 @@ export class CenteredChatWidget extends Disposable {
 			this.bubbleStores.set(bubble, store);
 			if (shown) {
 				shown.before(bubble);
+				this.readerPick?.redrawn(shown as HTMLElement, bubble as HTMLElement);
 				drop(shown);
 			} else if (last) {
 				last.after(bubble);
@@ -6666,6 +6680,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			// UI-232: what the user wrote; all that the AI got is copied from "View Injected System Prompt & Tools"
 			this.copyToClipboard(withoutFocusContext(fullPrompt), userCopyBtn);
 		};
+		this.readerPick?.add(userMsg, userCopyBtn, () => ({ role: 'user', text: pickedText('user', fullPrompt) }));
 
 		// Append user message to active session
 		this.appendMessageToCurrentSession({
@@ -6988,6 +7003,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				e.stopPropagation();
 				this.copyToClipboard(expandFullTexts(fullResponseText, extras.fullTexts), aiCopyBtn);
 			};
+			this.readerPick?.add(aiMsg, aiCopyBtn, () => ({ role: 'assistant', text: pickedText('assistant', fullResponseText, extras.said) }));
 
 			// Append AI message to the conversation it answers (UI-123: also when another one is shown now)
 			const answerRecord: IChatMessageRecord = {

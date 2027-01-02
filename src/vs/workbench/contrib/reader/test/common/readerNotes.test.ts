@@ -20,7 +20,11 @@ import {
 	sourceNameIn,
 	splitMyNotesSection,
 	stripTicketFrontMatter,
-	IReaderNoteEntry
+	IReaderNoteEntry,
+	chatNoteDescription,
+	chatNoteTitle,
+	chatNoteWithText,
+	readChatNote
 } from '../../common/readerNotes.js';
 
 /**
@@ -483,5 +487,29 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		const split = splitMyNotesSection(await readNoteBodyText(entry, files));
 		assert.strictEqual(split.main, 'The quote from b.md', 'the card body holds the note text only');
 		assert.strictEqual(split.myNotes, 'My own words.', 'the card shows the user\'s own words under it when expanded');
+	});
+
+	test('card 10: a note made of chat messages keeps every message whole, in the order given, with who said it', async () => {
+		const question = '> a quote\n(Source: other.md, page 2)\n\nWhat is on page 3?', answer = '# An answer\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n## My notes\nnot mine';
+		const text = chatNoteDescription([{ role: 'user', text: question }, { role: 'assistant', text: answer }], 'my (new) book.pdf', 5);
+		const chat = readChatNote(text)!;
+		assert.deepStrictEqual([chat.source, chat.page, chat.text], ['my (new) book.pdf', 5, `**You**\n\n${question}\n\n---\n\n**AI**\n\n${answer}`]);
+		const folder = URI.file('/tmp/reader-test/chat-notes'), note = URI.joinPath(folder, 'ABC-0301');
+		const files = new InMemoryNoteFileService({ [note.path + '/.agents/README.md']: `# ABC-0301\n\n- **Ticket Type**: note\n- **Title**: Chat\n- **Description**: ${text.replace(/\n/g, '<br>')}\n` });
+		const [entry] = await readNoteChildren(folder, files);
+		assert.deepStrictEqual([entry.fromChat, entry.source, entry.page], [true, 'my (new) book.pdf', 5], 'the pages and sources inside the messages are not the source of the note');
+	});
+
+	test('card 10: without an open file there is no source; an edit keeps the first line', () => {
+		const chat = readChatNote(chatNoteDescription([{ role: 'assistant', text: 'See page 9. (Source: x.md)' }]))!;
+		assert.deepStrictEqual([chat.source, chat.page], [undefined, undefined]);
+		const made = readChatNote(chatNoteDescription([{ role: 'user', text: 'Hi' }], 'b.md'))!;
+		assert.deepStrictEqual([made.source, made.page], ['b.md', undefined]);
+		assert.deepStrictEqual(readChatNote(chatNoteWithText(made.head, 'Changed')), { head: made.head, source: 'b.md', page: undefined, text: 'Changed' });
+		assert.strictEqual(readChatNote('> a quote\n(Source: b.md)'), undefined);
+	});
+
+	test('card 10: the title is the first line of the first message, without its marks', () => {
+		assert.deepStrictEqual([chatNoteTitle([{ text: '\n## The **first** line\nmore' }]), chatNoteTitle([{ text: '> a quote' }]), chatNoteTitle([{ text: '' }])], ['The first line', 'a quote', 'Untitled note']);
 	});
 });

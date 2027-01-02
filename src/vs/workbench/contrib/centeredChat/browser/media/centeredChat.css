@@ -3245,3 +3245,105 @@ Streaming & Markdown Output Styles
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+
+/* picking messages for a note */
+.agent-central-reader-pick-bar {
+	display: none;
+	align-items: center;
+	gap: 6px;
+	padding: 0 0 6px;
+	font-size: 12px;
+}
+
+.agent-central-reader-pick-bar.shown {
+	display: flex;
+}
+
+.agent-central-reader-pick-count {
+	margin-right: 4px;
+	color: var(--vscode-foreground);
+	white-space: nowrap;
+}
+
+.agent-central-reader-pick-bar button {
+	padding: 2px 10px;
+	color: var(--vscode-button-secondaryForeground);
+	background: var(--vscode-button-secondaryBackground);
+	border: 1px solid transparent;
+	border-radius: 4px;
+	font-size: 12px;
+	line-height: 18px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.agent-central-reader-pick-bar .agent-central-reader-pick-make {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+}
+
+.agent-central-reader-pick-bar button:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+/* the size and look of the copy button beside it */
+.agent-central-reader-pick-btn {
+	display: inline-flex;
+	align-items: center;
+	margin-left: auto;
+	padding: 2px 6px;
+	color: var(--vscode-foreground);
+	background: rgba(255, 255, 255, 0.08);
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 4px;
+	font-size: 10px;
+	opacity: 0.65;
+	cursor: pointer;
+}
+
+.agent-central-reader-pick-btn:hover {
+	background: rgba(255, 255, 255, 0.16);
+	opacity: 1;
+}
+
+.agent-central-reader-pick-btn .codicon {
+	font-size: 11px;
+}
+
+.agent-central-reader-pick-btn[aria-pressed="true"] {
+	color: var(--vscode-button-foreground);
+	background: var(--vscode-button-background);
+	opacity: 1;
+}
+
+.agent-central-in-reader .centered-chat-msg.agent-central-reader-picked {
+	border-color: var(--vscode-focusBorder);
+	box-shadow: 0 0 0 1px var(--vscode-focusBorder);
+	cursor: grab;
+}
+
+.agent-central-in-reader .centered-chat-msg.agent-central-reader-picked * {
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.agent-central-reader-dragging,
+.agent-central-reader-dragging * {
+	cursor: grabbing !important;
+	user-select: none;
+	-webkit-user-select: none;
+}
+
+.agent-central-reader-drag-words {
+	position: fixed;
+	top: 0;
+	left: 0;
+	z-index: 100000;
+	padding: 3px 10px;
+	color: var(--vscode-badge-foreground);
+	background: var(--vscode-badge-background);
+	border-radius: 10px;
+	font-size: 12px;
+	pointer-events: none;
+}
