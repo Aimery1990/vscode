@@ -176,7 +176,11 @@ import { AnyAgentIdentityState, IAnyAgentIdentityService } from '../../accountMa
 import { shouldShowSignedInSuccess, SignedInSuccessHold } from '../../accountManagement/common/signedInSuccess.js';
 import { renderAnyAgentIdentityPlaceholder } from '../../accountManagement/browser/anyagentIdentityPlaceholder.js';
 import { AGENT_CENTRAL_NOT_SIGNED_IN_MESSAGE, AgentCentralAccess, agentCentralPlaceholder, AgentCentralPlaceholder, decideAgentCentralAccess } from '../common/agentCentralSignIn.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
+import { ResultKind } from '../../../../platform/keybinding/common/keybindingResolver.js';
+import { leavesChatInput } from '../common/chatInputShortcuts.js';
 import { ISelectionTicketPlace } from '../../quickNotes/common/selectionTicket.js';
 import { ISelectionTicketService } from '../../quickNotes/browser/selectionTicket.js';
 import { RENDERED_MARKDOWN_CLASS } from '../../quickNotes/browser/selectionMarkdown.js';
@@ -935,7 +939,8 @@ export class CenteredChatWidget extends Disposable {
 		@IUserDataProfileService private readonly userDataProfileService: IUserDataProfileService,
 		@ISelectionTicketService private readonly selectionTicketService: ISelectionTicketService,
 		@IAnyAgentIdentityService private readonly identityService: IAnyAgentIdentityService,
-		@ICommandService private readonly commandService: ICommandService
+		@ICommandService private readonly commandService: ICommandService,
+		@IKeybindingService private readonly keybindingService: IKeybindingService
 	) {
 		super();
 		this.ticketDataEngine = this.instantiationService.createInstance(TicketDataEngine);
@@ -3523,8 +3528,7 @@ export class CenteredChatWidget extends Disposable {
 		// Prevent VS Code keybinding intercepting when typing
 		const stopPropagation = (e: KeyboardEvent) => e.stopPropagation();
 		this.viewDisposables.add(addDisposableListener(this.inputField, 'keydown', (e: KeyboardEvent) => {
-			if (e.shiftKey && (e.metaKey || e.ctrlKey) && e.code === 'KeyP') {
-				// (the command palette opens from here too)
+			if (leavesChatInput(e, () => this.commandOfKey(e))) {
 				return;
 			}
 			e.stopPropagation();
@@ -5631,6 +5635,13 @@ export class CenteredChatWidget extends Disposable {
 
 		const time = append(welcomeMsg, $('.centered-chat-msg-time'));
 		time.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	}
+
+	/** UI-282: the command the key bindings have for this key, where the focus is now. */
+	private commandOfKey(e: KeyboardEvent): string | undefined {
+		const key = new StandardKeyboardEvent(e);
+		const found = this.keybindingService.softDispatch(key, key.target);
+		return found.kind === ResultKind.KbFound ? found.commandId ?? undefined : undefined;
 	}
 
 	private setupDragging(header: HTMLElement): void {
