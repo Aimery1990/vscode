@@ -15,7 +15,7 @@ import { hasWords } from '../common/agentCentralTalk.js';
  */
 
 const TALK = 'Talk';
-const STOP_TALKING = 'Stop talking';
+const STOP_TALKING = 'Stop';
 const READY_TEXT = 'Microphone on. Speak, then pause.';
 /** How long the line says what became of a sentence. */
 const RESULT_SHOWN_MS = 4000;
@@ -162,7 +162,7 @@ export class AgentCentralTalk extends Disposable {
 		this.button.classList.toggle('on', isOn);
 		this.button.setAttribute('aria-pressed', String(isOn));
 		this.label.textContent = isOn ? STOP_TALKING : TALK;
-		this.button.title = isOn ? 'Switch the microphone off' : 'Talk with the AI: each sentence is sent when you pause, also while the AI works. Say "stop" to stop the AI.';
+		this.button.title = isOn ? 'Stop talking: switch the microphone off' : 'Talk with the AI: each sentence is sent when you pause, also while the AI works. Say "stop" to stop the AI.';
 		this.line.classList.toggle('on', isOn);
 		const waiting = this.host.waiting();
 		this.text.textContent = !this.microphone.value ? 'Switching the microphone on...'

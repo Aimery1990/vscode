@@ -3,10 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { raceTimeout } from '../../../base/common/async.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable, DisposableMap } from '../../../base/common/lifecycle.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewWindowConfiguration, IBrowserDeviceProfile } from '../common/browserView.js';
+import { IBrowserViewBounds, IBrowserViewState, IBrowserViewService, IBrowserViewCaptureScreenshotOptions, IBrowserViewFindInPageOptions, BrowserViewCommandId, IBrowserViewOwner, IBrowserViewInfo, IBrowserViewCreatedEvent, IBrowserViewOpenOptions, IBrowserViewCreateOptions, IBrowserViewWindowConfiguration, IBrowserDeviceProfile, BrowserMediaAction, IBrowserMediaState } from '../common/browserView.js';
 import { clipboard, Menu, MenuItem } from 'electron';
 import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
 import { createDecorator, IInstantiationService } from '../../instantiation/common/instantiation.js';
@@ -23,6 +24,18 @@ import { INativeHostMainService } from '../../native/electron-main/nativeHostMai
 import { htmlAttributeEncodeValue } from '../../../base/common/strings.js';
 import { BrowserViewInspectElementId } from './browserViewInspector.js';
 import { equals } from '../../../base/common/objects.js';
+
+/** CI-352: runs in each frame of a page. `play`: the one that was played last, else the biggest. */
+const PAGE_MEDIA = `async action => {
+	const all = [...document.querySelectorAll('video,audio')], plays = m => !m.paused && !m.ended, loud = m => !m.muted && m.volume > 0;
+	if (action === 'look') { const now = all.filter(plays); return { count: now.length, loud: now.some(loud) }; }
+	if (action === 'play') {
+		const size = m => m.clientWidth * m.clientHeight, m = all.filter(x => !plays(x) && (x.currentSrc || x.src)).sort((a, b) => (b.currentTime > 0) - (a.currentTime > 0) || size(b) - size(a))[0];
+		if (!m) { return { count: all.filter(plays).length, loud: false }; }
+		await Promise.race([m.play().catch(() => undefined), new Promise(r => setTimeout(r, 1000))]); return { count: 1, loud: loud(m) };
+	}
+	const now = all.filter(m => plays(m) && (action === 'pause' || loud(m))); now.forEach(m => m.pause()); return { count: now.length, loud: now.some(loud) };
+}`;
 
 export const IBrowserViewMainService = createDecorator<IBrowserViewMainService>('browserViewMainService');
 
@@ -277,6 +290,20 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	async holdPageBoxes(id: string, on: boolean): Promise<string | undefined> {
 		return this.browserViews.get(id)?.pageBoxes.hold(on);
+	}
+
+	async pageMedia(id: string, action: BrowserMediaAction): Promise<IBrowserMediaState> {
+		const contents = this.browserViews.get(id)?.webContents;
+		if (!contents || contents.isDestroyed()) {
+			return { count: 0, loud: false, failed: true };
+		}
+		// (a page that hangs or shows a message box never answers)
+		const frames = await Promise.all(contents.mainFrame.framesInSubtree.map(f => raceTimeout(f.executeJavaScript(`(${PAGE_MEDIA})(${JSON.stringify(action)})`, true).catch(() => undefined) as Promise<{ count: number; loud: boolean } | undefined>, 1500)));
+		return {
+			count: frames.reduce((n, f) => n + (f?.count ?? 0), 0),
+			loud: frames.some(f => f?.loud) || (action === 'look' && contents.isCurrentlyAudible() && !contents.isAudioMuted()),
+			...(frames[0] === undefined ? { failed: true } : {})
+		};
 	}
 
 	async focus(id: string, force?: boolean): Promise<void> {

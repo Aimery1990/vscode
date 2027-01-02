@@ -27,6 +27,8 @@ import {
 import type { BrowserEditorInput } from './browserEditorInput.js';
 import type { PreferredGroup } from '../../../services/editor/common/editorService.js';
 import {
+	BrowserMediaAction,
+	IBrowserMediaState,
 	IBrowserViewBounds,
 	IBrowserViewNavigationEvent,
 	IBrowserViewLoadingEvent,
@@ -411,6 +413,8 @@ export interface IBrowserViewModel extends IDisposable {
 	captureScreenshot(options?: IBrowserViewCaptureScreenshotOptions): Promise<VSBuffer>;
 	/** CI-322: see IBrowserViewService. */
 	holdPageBoxes(on: boolean): Promise<string | undefined>;
+	/** CI-352: see IBrowserViewService. */
+	pageMedia(action: BrowserMediaAction): Promise<IBrowserMediaState>;
 	focus(force?: boolean): Promise<void>;
 	findInPage(text: string, options?: IBrowserViewFindInPageOptions): Promise<void>;
 	stopFindInPage(keepSelection?: boolean): Promise<void>;
@@ -764,6 +768,10 @@ export class BrowserViewModel extends Disposable implements IBrowserViewModel {
 
 	async holdPageBoxes(on: boolean): Promise<string | undefined> {
 		return this.browserViewService.holdPageBoxes(this.id, on);
+	}
+
+	async pageMedia(action: BrowserMediaAction): Promise<IBrowserMediaState> {
+		return this.browserViewService.pageMedia(this.id, action);
 	}
 
 	async focus(force?: boolean): Promise<void> {

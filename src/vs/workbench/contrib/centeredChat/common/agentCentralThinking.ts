@@ -110,7 +110,7 @@ export function quickSystemPrompt(identity: string, languageRule: string): strin
  * himself, so nothing is analysed, explained or planned. `web` has the rules for web pages, `page` is the page of this
  * chat now (CI-342: it can be a small window that opened since the last answer).
  */
-export function talkOnPagePrompt(identity: string, languageRule: string, web: string, page?: string): string {
+export function talkOnPagePrompt(identity: string, languageRule: string, web: string, page?: string, openPages = ''): string {
 	return [
 		'You are AnyAgent\'s assistant in Agent Central, the chat of the AnyAgent desktop app. The user talks to you and watches the web page you work on.',
 		identity,
@@ -123,7 +123,8 @@ export function talkOnPagePrompt(identity: string, languageRule: string, web: st
 		'Never write out API keys, passwords or tokens.',
 		web,
 		languageRule,
-		page ? webPageNowLine(page) : ''
+		page ? webPageNowLine(page) : '',
+		openPages
 	].filter(l => !!l.trim()).join('\n');
 }
 

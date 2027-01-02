@@ -3418,6 +3418,10 @@ export class CenteredChatWidget extends Disposable {
 		// Prevent VS Code keybinding intercepting when typing
 		const stopPropagation = (e: KeyboardEvent) => e.stopPropagation();
 		this.viewDisposables.add(addDisposableListener(this.inputField, 'keydown', (e: KeyboardEvent) => {
+			if (e.shiftKey && (e.metaKey || e.ctrlKey) && e.code === 'KeyP') {
+				// (the command palette opens from here too)
+				return;
+			}
 			e.stopPropagation();
 			if (commands.onKey(e)) {
 				return;
@@ -5968,7 +5972,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * model call awaits credentials, the focused ticket and the system prompt; a second click in that time used to send
 	 * the same message again (and run its tools twice).
 	 */
-	private async sendMessage(spoken?: string): Promise<void> {
+	private async sendMessage(spoken?: string, typedWithIt = ''): Promise<void> {
 		// UI-182: nothing is sent before the account is confirmed (the input is hidden meanwhile)
 		if (this.chatAccess() !== 'allowed') { return; }
 		if (this.isSending || this.isStreaming || this.isTranscribing || this.isRecording) { return; }
@@ -5976,7 +5980,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		this.sentAt = Date.now();
 		this.updateSendButtonState();
 		try {
-			await this.sendMessageNow(spoken);
+			await this.sendMessageNow(spoken, typedWithIt);
 		} finally {
 			this.isSending = this.stopWhenItBegins = false;
 			this.updateSendButtonState();
@@ -6014,7 +6018,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				this.micBtn?.classList.toggle('talk-on', isOn);
 				this.micBtn?.setAttribute('aria-disabled', String(isOn));
 				if (this.micBtn) {
-					this.micBtn.title = isOn ? 'Talk uses the microphone now. Click "Stop talking" first.' : MIC_TITLE;
+					this.micBtn.title = isOn ? 'Talk uses the microphone now. Click "Stop" beside it first.' : MIC_TITLE;
 				}
 			},
 			tell: text => this.showInlineNotice(text)
@@ -6033,15 +6037,31 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			this.abortStreaming();
 			return 'Stopped the AI.';
 		}
-		const sessionId = this.currentSessionId;
+		const sessionId = this.currentSessionId, { all, typed } = this.takeDraft();
+		if (all) {
+			text = `${all}\n${text}`;
+		}
 		if (!isBusy && !webAnsweringSessions.has(sessionId) && !desktopAnsweringSessions.has(sessionId) && !this.isRecording && !this.isTranscribing) {
-			void this.sendMessage(text);
+			void this.sendMessage(text, typed);
 			return 'Sent.';
 		}
 		this.spokenWaiting.push({ sessionId, text });
 		const answer = this.runningAnswer?.sessionId === sessionId ? this.runningAnswer : undefined;
 		return answer?.asksUser() ? 'The AI hears it next. The question needs a click.'
 			: (answer ? answer.takesWords : isBusy && !!this.talk?.isOn) ? 'The AI hears it with its next step.' : 'Goes out when this answer is done.';
+	}
+
+	/** CI-353: what stands in the input goes out with the sentence he says ("open this address"). A command ("/mcp", "Move to trash") is only sent by hand. */
+	private takeDraft(): { readonly all: string; readonly typed: string } {
+		const all = this.inputField?.value.trim() ?? '', field = this.activeContextLocator?.field ?? '';
+		if (!all || all.startsWith('/') || /^\/(Action|Trash|Remove)/.test(field)) {
+			return { all: '', typed: '' };
+		}
+		const typed = typedPart(all, this.filledIn);
+		this.filledIn = [];
+		this.inputField!.value = '';
+		this.inputField!.dispatchEvent(new Event('input', { bubbles: true }));
+		return { all, typed };
 	}
 
 	/** The sentences of a chat that wait, when its answer can have them. */
@@ -6116,8 +6136,8 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		box.scrollIntoView({ block: 'nearest' });
 	}
 
-	/** `spoken` (CI-339): a sentence of Talk. What the user has typed and not sent stays in the input, with its files and its context. */
-	private async sendMessageNow(spoken?: string): Promise<void> {
+	/** `spoken` (CI-339): a sentence of Talk, with what stood in the input (`typedWithIt`: what of that he typed himself). Typed since then, it stays there with its files and its context. */
+	private async sendMessageNow(spoken?: string, typedWithIt = ''): Promise<void> {
 		const hasOwnDraft = spoken !== undefined && !!this.inputField?.value.trim();
 		const locator = hasOwnDraft ? undefined : this.activeContextLocator;
 		const attachments = hasOwnDraft ? [] : spoken !== undefined ? this.activeAttachments.filter(a => !a.isVoiceNote) : this.activeAttachments;
@@ -6211,7 +6231,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		userBadge.textContent = 'You';
 
 		// (spoken words may be misheard, or not his: they allow nothing that typed words allow)
-		const typed = spoken === undefined ? typedPart(text, this.filledIn) : '';
+		const typed = spoken === undefined ? typedPart(text, this.filledIn) : typedWithIt;
 		if (spoken === undefined) {
 			this.filledIn = [];
 		}
@@ -8477,7 +8497,11 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const webPages = think.tools ? this.webPages() : undefined;
 		// CI-344: the page the user looks at goes with his message, and the AI works in that tab
 		const pageNow = !web && webPages && options.chatSessionId ? webPages.lookAtFront(`central:${options.chatSessionId}`) : undefined;
-		const webAtStart = !!webPages && (webPages.hasPage(`central:${options.chatSessionId}`) || (!web && webPages.isPageOnScreen()));
+		// CI-352: and what else is open and plays, also behind a page or a ticket in front
+		const openPages = !web && webPages && options.chatSessionId ? await webPages.openPages(`central:${options.chatSessionId}`) : '';
+		// (also for the step that says what he wants: "stop the video" is no job in the workspace)
+		const webNow = [pageNow && webPageNowLine(pageNow), openPages].filter(Boolean).join('\n');
+		const webAtStart = !!webPages && (/PLAYS WITH SOUND/.test(openPages) || webPages.hasPage(`central:${options.chatSessionId}`) || (!web && webPages.isPageOnScreen()));
 		// CI-341: he talks and a web page is open: the shortest way (little thinking, a short prompt, no second look at the answer)
 		const talksOnPage = !!options.takeSpoken && webAtStart && !skills && !material;
 		const webToolsAtStart = webAtStart || (!!webPages && !!options.takeSpoken);
@@ -8551,9 +8575,9 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		const language = answerLanguageOf(languageText);
 		// UI-196: what the level decides: Quick has only the short prompt (who answers, AnyAgent's assistant, the language,
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
-		const levelParts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: intentContextOf(options.history) });
+		const levelParts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: [intentContextOf(options.history), webNow].filter(Boolean).join('\n\n') || undefined });
 		// CI-341: while he talks the model thinks as little as it can, whatever the chat's Thinking says
-		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true), pageNow ?? webPages!.pageName(`central:${options.chatSessionId}`)), answerChecks: false } : {}) } : levelParts;
+		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true), pageNow ?? webPages!.pageName(`central:${options.chatSessionId}`), openPages), answerChecks: false } : {}) } : levelParts;
 		systemPrompt = parts.systemPrompt;
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
@@ -8616,7 +8640,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			systemPrompt += `\n\n${mcp.prompt}`;
 		}
 		if (webPages && !talksOnPage) {
-			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart)}${pageNow ? `\n${webPageNowLine(pageNow)}` : ''}`;
+			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart)}${pageNow ? `\n${webPageNowLine(pageNow)}` : ''}${openPages && webToolsAtStart ? `\n${openPages}` : ''}`;
 		}
 		if (skills?.prompt) {
 			systemPrompt += `\n\n${skills.prompt}`;
@@ -8803,7 +8827,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					request, userMessage: prompt,
 					alongside: prompt.startsWith(request) ? prompt.slice(request.length) : prompt,
 					rules: (await this.instructionFilesPromptBlock(web, chatId)).trim() || undefined,
-					context: centralJobContext(options.history, readIntentTimeline(chatSession?.messages.findLast(m => m.role === 'assistant' && m.id !== options.extras?.answerId)?.intent)),
+					context: [centralJobContext(options.history, readIntentTimeline(chatSession?.messages.findLast(m => m.role === 'assistant' && m.id !== options.extras?.answerId)?.intent)), webNow].filter(Boolean).join('\n\n') || undefined,
 					language,
 					coding, access: now, mayRunCommands: ctx => mayRunCommands(ctx, permissions),
 					read: (call, token) => this.readForJob(call, token, chatId),

@@ -209,6 +209,18 @@ export interface IBrowserViewOpenOptions {
 	readonly auxiliaryWindow?: { x?: number; y?: number; width?: number; height?: number };
 }
 
+/** `pause_loud`: only what can be heard, `pause`: also what plays without sound. */
+export type BrowserMediaAction = 'look' | 'pause_loud' | 'pause' | 'play';
+
+export interface IBrowserMediaState {
+	/** With `look`: what plays; else what was paused or started. */
+	readonly count: number;
+	/** Can be heard (also sound that no video or audio element of the page makes). */
+	readonly loud: boolean;
+	/** The page did not answer. */
+	readonly failed?: boolean;
+}
+
 export interface IBrowserViewCreatedEvent {
 	readonly info: IBrowserViewInfo;
 
@@ -518,6 +530,9 @@ export interface IBrowserViewService {
 	 * @returns the text of a message box that was still open and got Cancel
 	 */
 	holdPageBoxes(id: string, on: boolean): Promise<string | undefined>;
+
+	/** CI-352: the videos and sounds of a page: how many play (`look`), or pauses or plays them and says how many that were. */
+	pageMedia(id: string, action: BrowserMediaAction): Promise<IBrowserMediaState>;
 
 	/**
 	 * Focus the browser view

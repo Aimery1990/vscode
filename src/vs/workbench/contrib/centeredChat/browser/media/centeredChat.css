@@ -3077,8 +3077,8 @@ Streaming & Markdown Output Styles
 	align-items: center;
 	justify-content: center;
 	gap: 4px;
-	/* "Stop talking" fits: the button keeps its width when its words change */
-	width: 104px;
+	/* "Talk" and "Stop" have the same width, so nothing beside it moves */
+	width: 62px;
 	height: 24px;
 	flex: none;
 	padding: 0 6px;
@@ -3090,6 +3090,16 @@ Streaming & Markdown Output Styles
 	font-size: 12px;
 	white-space: nowrap;
 	cursor: pointer;
+}
+
+/* UI-278: it shows when the mouse is at the input (its place stays free, so nothing moves), and always while he talks */
+.monaco-workbench .agent-central-talk-btn:not(.on):not(:focus-visible) {
+	opacity: 0;
+	transition: opacity 120ms;
+}
+
+.monaco-workbench .centered-chat-popup-input-area:hover .agent-central-talk-btn {
+	opacity: 1;
 }
 
 .monaco-workbench .agent-central-talk-btn:hover {

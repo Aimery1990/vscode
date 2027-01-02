@@ -1,0 +1,93 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+.rules-agreement-text {
+	margin: 0;
+	padding-left: 20px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 12.5px;
+	line-height: 1.5;
+}
+.rules-agree-row span {
+	color: var(--vscode-foreground);
+	font-weight: 600;
+}
+.rules-list,
+.rules-form-area:not(:empty) {
+	margin-top: 14px;
+}
+.rules-list .aas-desc {
+	white-space: pre-line;
+}
+.rules-empty {
+	padding: 14px 16px;
+}
+.rules-may {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+	gap: 8px 16px;
+}
+.rules-may .aas-check {
+	color: var(--vscode-foreground);
+}
+.rules-may-title {
+	grid-column: 1 / -1;
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	font-size: 12.5px;
+	font-weight: 600;
+}
+.rules-saved,
+.rules-values {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.rules-saved > button {
+	align-self: flex-start;
+}
+.rules-value-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+.rules-value-row input {
+	flex: 1 1 0;
+	min-width: 0;
+}
+.rules-form-actions {
+	display: flex;
+	gap: 8px;
+}
+.rules-error {
+	color: var(--vscode-errorForeground);
+	font-size: 12.5px;
+}
+.rules-error:empty {
+	display: none;
+}
+.rules-uses-list {
+	max-height: 220px;
+	overflow: auto;
+	font-size: 12px;
+}
+.rules-use {
+	display: flex;
+	gap: 14px;
+	padding: 4px 0;
+}
+.rules-use-at {
+	flex: none;
+	color: var(--vscode-descriptionForeground);
+}
+.rules-use-site {
+	flex: none;
+}
+.rules-use-what {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}

@@ -33,6 +33,7 @@ import { IRequestService } from '../../../../platform/request/common/request.js'
 import { RequestChannelClient } from '../../../../platform/request/common/requestIpc.js';
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { McpSettingsTab } from './mcpSettingsTab.js';
+import { RulesSettingsTab } from './rulesSettingsTab.js';
 import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -45,7 +46,7 @@ import { createModelPickerField } from '../../customModules/browser/modelPickerF
 import { orderProviderCards, PROVIDER_CARD_DISABLED_SUFFIX, PROVIDER_CARD_PICKER_LABEL, PROVIDER_CARD_SELECTED_STORAGE_KEY, restoredScrollTop, selectedProviderCard, selectionAfterDelete } from '../common/providerCardOrder.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
-export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Credentials' | 'McpServers' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
+export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Rules' | 'Credentials' | 'McpServers' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
 
 /** The overlay of the most recently opened account dialog, per document (shared across instances so only one is shown). */
 const activeAccountModalOverlays = new WeakMap<Document, HTMLElement>();
@@ -60,6 +61,7 @@ const NAV_GROUPS: readonly { readonly section: string; readonly items: readonly 
 			{ id: 'Account', label: 'Account Profile', icon: Codicon.account },
 			{ id: 'General', label: 'General', icon: Codicon.settings },
 			{ id: 'Permissions', label: 'Workspace Permissions', icon: Codicon.shield },
+			{ id: 'Rules', label: 'Rules', icon: Codicon.checklist },
 			{ id: 'Credentials', label: 'Credentials', icon: Codicon.key }
 		]
 	},
@@ -79,6 +81,7 @@ const TAB_CRUMBS: Record<AccountPanelTab, string> = {
 	Account: 'Account',
 	General: 'General',
 	Permissions: 'Permissions',
+	Rules: 'Rules',
 	Credentials: 'Credentials',
 	McpServers: 'MCP Servers',
 	Appearance: 'Appearance',
@@ -461,6 +464,8 @@ export class AccountManagementDialog extends Disposable {
 			append(container, page);
 			const tab = this._credentialsDisposables.add(this.instantiationService.createInstance(CredentialsSettingsTab));
 			await tab.render(page, targetDocument);
+		} else if (this.activeTab === 'Rules') {
+			await this._credentialsDisposables.add(this.instantiationService.createInstance(RulesSettingsTab)).render(page);
 		} else if (this.activeTab === 'McpServers') {
 			this._credentialsDisposables.add(this.instantiationService.createInstance(McpSettingsTab)).render(page);
 		} else if (this.activeTab === 'Models') {

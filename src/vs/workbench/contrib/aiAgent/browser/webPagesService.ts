@@ -8,6 +8,7 @@ import { raceTimeout, SequencerByKey, timeout } from '../../../../base/common/as
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { BrowserMediaAction, IBrowserMediaState } from '../../../../platform/browserView/common/browserView.js';
 import { BrowserViewUri } from '../../../../platform/browserView/common/browserViewUri.js';
 import { IPlaywrightService } from '../../../../platform/browserView/common/playwrightService.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -16,12 +17,14 @@ import { IBrowserViewWorkbenchService } from '../../browserView/common/browserVi
 import type { INotRun } from '../common/notRun.js';
 import { IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 import {
-	boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
+	boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, openPagesLine, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_MEDIA_TOOL, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
 	webAddressRequest, webPageName, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
 import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_ALIVE, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
-import { dialogRiskOf, IWebElementFacts, riskOfAddress, sendsOwnCode, WebRisk, webRiskOf } from '../common/webRisk.js';
+import { dialogRiskOf, IWebElementFacts, riskOfAddress, sendsOwnCode, signsIn, WebRisk, webRiskOf } from '../common/webRisk.js';
+import { IWebRule, savedNameOf, webRuleLine } from '../common/webRules.js';
 import { permissionRequests } from './permissionRequests.js';
+import { IWebRulesService } from './webRulesService.js';
 
 export const IWebPagesService = createDecorator<IWebPagesService>('anyagentWebPagesService');
 
@@ -75,6 +78,8 @@ export interface IWebPagesService {
 	lookAtFront(key: string): string | undefined;
 	/** The page this chat works on now, as its title and site; undefined: none. */
 	pageName(key: string): string | undefined;
+	/** CI-352: all web pages that are open and which of them play, as a line for the AI ('' when there is nothing to say). */
+	openPages(key: string): Promise<string>;
 }
 
 /** What an AI does on web pages. */
@@ -134,6 +139,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		@IPlaywrightService private readonly playwright: IPlaywrightService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IBrowserViewWorkbenchService private readonly views: IBrowserViewWorkbenchService,
+		@IWebRulesService private readonly rules: IWebRulesService,
 	) {
 		super();
 		// a click that opens a new tab: the AI goes on there
@@ -201,6 +207,68 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	pageName(key: string): string | undefined {
 		const work = this.works.get(key), id = work && this.pageOf(work);
 		return id ? webPageName(this.about(id)) : undefined;
+	}
+
+	private readonly numbers = new Map<string, number>();
+	private lastPaused: string | undefined;
+
+	/** The web pages that are open; a page keeps its number until it is closed. */
+	private openIds(): string[] {
+		const ids = [...this.views.getKnownBrowserViews().keys()].filter(id => /^https?:/.test(this.about(id).url));
+		ids.forEach(id => { if (!this.numbers.has(id)) { this.numbers.set(id, Math.max(0, ...this.numbers.values()) + 1); } });
+		return ids;
+	}
+
+	private async media(id: string, action: BrowserMediaAction): Promise<IBrowserMediaState> {
+		return await this.views.getKnownBrowserViews().get(id)?.model?.pageMedia(action).catch(() => undefined) ?? { count: 0, loud: false, failed: true };
+	}
+
+	async openPages(key: string): Promise<string> {
+		const work = this.works.get(key), here = work && this.pageOf(work);
+		return openPagesLine(await Promise.all(this.openIds().map(async id => {
+			const { count, loud } = await this.media(id, 'look');
+			return { n: this.numbers.get(id)!, name: webPageName(this.about(id)), isHere: id === here, ...(loud ? { plays: 'loud' as const } : count ? { plays: 'silent' as const } : {}) };
+		})));
+	}
+
+	/** CI-352: pause or play. A card only reaches its own pages. */
+	private async playOrPause(call: IWebCall, work: IWork): Promise<IWebRun> {
+		const { action, page } = call.args, open = this.openIds().filter(id => call.asker === 'central' || work.tabs.includes(id));
+		const named = typeof page === 'number' ? open.filter(id => this.numbers.get(id) === page) : undefined;
+		if (named && !named.length) {
+			return failed(`There is no open page ${page}. ${await this.openPages(call.key)}`);
+		}
+		const names = (ids: readonly string[]) => ids.map(id => webPageName(this.about(id))).join('; ');
+		if (action === 'play') {
+			const here = this.pageOf(work), ids = named ?? [...new Set([here, this.lastPaused])].filter((id): id is string => !!id && open.includes(id));
+			for (const id of ids) {
+				if ((await this.media(id, 'play')).count) {
+					await timeout(500);
+					const is = await this.media(id, 'look');
+					return is.count ? { text: `Plays now: ${names([id])}.` } : failed(`It was started on ${names([id])}, but the page stopped it again. Use the play button of the page.`);
+				}
+			}
+			return failed('There is no video or sound on the page that can be played. Look at the page for a play button.');
+		}
+		if (action !== 'pause') {
+			return failed('"action" must be pause or play.');
+		}
+		const pause = async (how: BrowserMediaAction) => (await Promise.all((named ?? open).map(async id => ({ id, r: await this.media(id, how) })))).filter(x => x.r.count).map(x => x.id);
+		let done = named ? [] : await pause('pause_loud');
+		if (!done.length) {
+			done = await pause('pause');
+		}
+		this.lastPaused = done.at(-1) ?? this.lastPaused;
+		await timeout(500);
+		const still: string[] = [];
+		for (const id of named ?? open) {
+			const is = await this.media(id, 'look');
+			if (done.includes(id) ? is.count > 0 && is.loud : is.loud) {
+				still.push(id);
+			}
+		}
+		const text = done.length ? `Paused: ${names(done)}.` : 'No video or sound was playing that could be paused.';
+		return still.length ? failed(`${text} Still to be heard: ${names(still)}. ${WEB_GO_TOOL} with close_page ends it, when the user wants that.`) : { text };
 	}
 
 	run(call: IWebCall): Promise<IWebRun> {
@@ -310,9 +378,17 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			await onAnswer?.(a);
 			return undefined;
 		};
+		/** CI-351: whether a rule of the user for the site of this page allows this step; then it is noted and nobody is asked. */
+		const byRule = async (url: string, risk: WebRisk, what: string): Promise<boolean> => {
+			const rule = (await this.rules.rulesFor(url)).find(r => r.may.includes(risk));
+			if (rule) {
+				this.rules.used(rule.site, hideSecrets(what, [...work.secrets]));
+			}
+			return !!rule;
+		};
 		/** The first use of a card without "Use web pages": asks; undefined: allowed. In Agent Central the words of the user are the OK (CI-350). */
 		const mayUse = async (url: string): Promise<IWebRun | undefined> => {
-			if (work.allowed || call.ticked || call.asker === 'central') {
+			if (work.allowed || call.ticked || call.asker === 'central' || (await this.rules.rulesFor(url)).length) {
 				return undefined;
 			}
 			const request = call.unticked ? { ...call.unticked.request(), web: webUseFacts(url) } : webUseRequest(base(), { url });
@@ -321,6 +397,9 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return no;
 		};
 
+		// CI-354: in Agent Central both work on the page: what the user does there takes nothing away from the AI (an element that is gone is said by the step)
+		const isShared = call.asker === 'central';
+		work.touched &&= !isShared;
 		if (name === WEB_OPEN_TOOL) {
 			if (!text('url').trim()) {
 				return this.useOpenPage(call, work, base, refused);
@@ -344,7 +423,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				}
 			}
 			const risk = riskOfAddress(url.href);
-			if (risk) {
+			if (risk && !await byRule(url.href, risk, `Open ${url.href}`)) {
 				const no = await refused(webRiskRequest(base(), risk, { title: '', url: url.href }, `Open ${url.href.slice(0, 200)}`, url.href));
 				if (no) {
 					return no;
@@ -357,6 +436,33 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				await this.follow(call.key, work, id);
 			}
 			return this.act(call, work, id, STEPS.open, url.href);
+		}
+
+		if (name === WEB_MEDIA_TOOL) {
+			return this.playOrPause(call, work);
+		}
+		if (name === WEB_GO_TOOL && (args.where === 'page' || args.where === 'close_page')) {
+			const other = this.openIds().find(i => this.numbers.get(i) === args.page && (call.asker === 'central' || work.tabs.includes(i)));
+			if (!other) {
+				return failed(`There is no open page ${String(args.page ?? '')}. ${call.asker === 'central' ? await this.openPages(call.key) : ''}`.trim());
+			}
+			if (args.where === 'page') {
+				if (call.inFront) {
+					await this.editorService.openEditor({ resource: BrowserViewUri.forId(other), options: { pinned: true, preserveFocus: true } });
+				}
+				return this.workIn(call, work, other);
+			}
+			const closed = webPageName(this.about(other));
+			await this.closeBox(work, other);
+			await this.editorService.closeEditors(this.editorService.findEditors(BrowserViewUri.forId(other)));
+			for (let i = 0; i < 20 && this.views.getKnownBrowserViews().has(other); i++) {
+				await timeout(100);
+			}
+			if (this.views.getKnownBrowserViews().has(other)) {
+				return failed(`The page is still open: ${closed}.`);
+			}
+			const now = this.pageOf(work);
+			return { text: `Closed: ${closed}. ${now ? `You work on ${webPageName(this.about(now))} now.` : 'No page is open for you now.'}` };
 		}
 
 		const id = this.pageOf(work);
@@ -401,7 +507,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				return this.answer(call, work, before, await this.playwright.getSummary(sessionOf(call.key), before));
 			}
 			work.kinds = new Set(); // (an order allowed before is not allowed again: loading its page again sends it again)
-			return ['back', 'forward', 'reload'].includes(where) ? this.act(call, work, id, STEPS.go, where) : failed('"where" must be back, forward, reload or tab_before.');
+			return ['back', 'forward', 'reload'].includes(where) ? this.act(call, work, id, STEPS.go, where) : failed('"where" must be back, forward, reload, tab_before, page or close_page.');
 		}
 		if (name === WEB_DIALOG_TOOL) {
 			if (work.dialog === undefined) {
@@ -409,7 +515,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 			const accept = args.accept === true;
 			const risk = accept ? dialogRiskOf(work.dialog) : undefined;
-			if (risk && risk !== work.lastRisk) {
+			if (risk && risk !== work.lastRisk && !await byRule(this.about(id).url, risk, `Answer OK to "${work.dialog.slice(0, 120)}"`)) {
 				const no = await refused(webRiskRequest(base(), risk, this.about(id), `Answer OK to "${work.dialog.slice(0, 200)}"`, work.dialog));
 				if (no) {
 					return no;
@@ -448,7 +554,22 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 			return failed(`There is no element "${ref}" on the page now. Read it again with ${WEB_READ_TOOL} and use the refs it gives.\nOriginal error: ${hideSecrets(err instanceof Error ? err.message : String(err), [...work.secrets])}`);
 		}
-		if (facts.secret && (name === WEB_TYPE_TOOL || name === WEB_SELECT_TOOL)) {
+		const isSecret = !!facts.secret && (name === WEB_TYPE_TOOL || name === WEB_SELECT_TOOL);
+		let typed = name === WEB_SELECT_TOOL ? text('option') : text('text');
+		const own = (await this.rules.rulesFor(this.about(id).url)).filter(r => r.secrets), saved = savedNameOf(typed);
+		if (saved !== undefined && (own.length || isSecret)) {
+			const value = own.flatMap(r => r.values).find(v => v.name.toLowerCase() === saved.toLowerCase())?.value;
+			if (value === undefined) {
+				return failed(own.length ? `Nothing is saved with the name "${saved}" for this site. Saved: ${own.flatMap(r => r.values.map(v => `"${v.name}"`)).join(', ') || 'nothing'}. With an empty text the user is asked.` : 'The user has no rule that lets you fill in this field. Type an empty text: then the user is asked to fill it in.');
+			}
+			typed = value;
+			work.secrets.add(value);
+		}
+		const isOwn = isSecret && own.length > 0 && !!typed;
+		if (isOwn) {
+			work.secrets.add(typed);
+			this.rules.used(own[0].site, `Fill in "${facts.field ?? 'a field'}"${saved !== undefined ? ` with the saved "${saved}"` : ''}`);
+		} else if (isSecret) {
 			await this.playwright.invokeFunctionAtOnce(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 			work.mute = true;
 			try {
@@ -464,13 +585,14 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return { ...r, text: `The user filled in this field on the page. You cannot see what is in it. The page now:\n${r.text}`, secret: true };
 		}
 		const risk = webRiskOf(facts, name === WEB_CLICK_TOOL ? { does: text('does'), element: text('element') } : {});
-		if (risk) {
-			const called = facts.names[0] ?? (text('element') || 'this element');
+		const called = facts.names[0] ?? (text('element') || 'this element');
+		if (risk && !await byRule(this.about(id).url, risk, `${name === WEB_CLICK_TOOL ? 'Click' : 'Press Enter for'} "${called.slice(0, 80)}"`)) {
 			const what = name === WEB_CLICK_TOOL ? `Click "${called.slice(0, 80)}"` : `Press ${key === 'Space' ? 'Space' : 'Enter'}${facts.names.length ? `, which is the same as "${called.slice(0, 80)}",` : ''}`;
 			const no = await refused(webRiskRequest(base(), risk, this.about(id), what, called));
 			if (no) {
 				return no;
 			}
+			work.touched &&= !isShared;
 			if (work.touched) {
 				const r = await this.tookOver(call, work, id, base, refused);
 				if (r) {
@@ -485,14 +607,17 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		work.lastRisk = risk;
 		// (CI-348: nor does the page ask when it then really sends the code)
-		work.kinds = new Set(risk ? [risk] : sendsOwnCode(facts) ? ['send'] : []);
+		work.kinds = new Set(risk ? [risk] : sendsOwnCode(facts) || signsIn(facts) ? ['send'] : []);
 		if (at) {
 			await this.playwright.invokeFunctionAtOnce(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 		}
 		switch (name) {
 			case WEB_CLICK_TOOL: return this.act(call, work, id, STEPS.click, at, args.double === true);
-			case WEB_TYPE_TOOL: return this.act(call, work, id, STEPS.type, at, text('text'), args.enter === true);
-			case WEB_SELECT_TOOL: return this.act(call, work, id, STEPS.select, at, text('option'));
+			case WEB_TYPE_TOOL:
+			case WEB_SELECT_TOOL: {
+				const r = await (name === WEB_TYPE_TOOL ? this.act(call, work, id, STEPS.type, at, typed, args.enter === true) : this.act(call, work, id, STEPS.select, at, typed));
+				return isOwn ? { ...r, secret: true } : r;
+			}
 			case WEB_KEY_TOOL: return this.act(call, work, id, STEPS.key, at, key);
 			default: return failed(`There is no web tool "${name}".`);
 		}
@@ -520,6 +645,11 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return failed('This tab was closed while the question was open.');
 		}
 		work.allowed = true;
+		return this.workIn(call, work, id);
+	}
+
+	/** An open tab becomes the one the AI works on. */
+	private async workIn(call: IWebCall, work: IWork, id: string): Promise<IWebRun> {
 		const own = work.tabs.indexOf(id);
 		if (own >= 0) {
 			work.tabs.splice(own, 1);
@@ -532,11 +662,11 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		return this.answer(call, work, id, await this.stoppable(call.token, this.playwright.getSummary(sessionOf(call.key), id)));
 	}
 
-	/** The user did something on the page: a card asks whether to go on; in Agent Central the AI reads the page again and goes on (CI-350). Gives what the call answers instead of its step. */
+	/** The user did something on the page: a card asks whether to go on. Gives what the call answers instead of its step. */
 	private async tookOver(call: IWebCall, work: IWork, id: string, base: () => Parameters<typeof webTookOverRequest>[0], refused: (r: IPermissionRequest) => Promise<IWebRun | undefined>): Promise<IWebRun | undefined> {
 		work.mute = true;
 		try {
-			const no = call.asker === 'central' ? undefined : await refused(webTookOverRequest(base(), this.about(id)));
+			const no = await refused(webTookOverRequest(base(), this.about(id)));
 			if (no) {
 				const closed = await this.closeBox(work, id);
 				return closed ? { ...no, text: `${no.text}\n${closed}` } : no;
@@ -647,7 +777,10 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	 * tab, no answer, an error), nothing keeps waiting: what was not allowed is not sent.
 	 */
 	private async holding<T extends { summary: string; error?: string }>(call: IWebCall, work: IWork, id: string, step: () => Promise<T>): Promise<{ result: T; notSent?: IWebRun }> {
-		const session = sessionOf(call.key);
+		const session = sessionOf(call.key), site = this.about(id).url;
+		// (CI-351: what the page sends because of the step falls under the same rule)
+		const may = (await this.rules.rulesFor(site)).flatMap(r => r.may);
+		may.forEach(k => work.kinds.add(k));
 		if (work.holds !== id) {
 			await this.endHold(call.key, work);
 			// (a message box that came by itself is answered without it)
@@ -741,6 +874,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	private async answer(call: IWebCall, work: IWork, id: string, summary: string): Promise<IWebRun> {
 		work.dialog = dialogOf(summary);
 		work.told = id;
+		const rules: readonly IWebRule[] = await this.rules.rulesFor(this.about(id).url);
 		let text = summary;
 		if (/^Active file chooser dialog$/m.test(summary)) {
 			await this.playwright.replyToFileChooser(sessionOf(call.key), id, []).catch(() => undefined);
@@ -749,7 +883,9 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		const values = work.dialog === undefined ? await this.noteSecrets(call.key, work, id) : [];
 		text = hideSecrets(text, values && [...work.secrets]);
 		work.seen = `${work.seen}\n${text}`.slice(-SEEN_MAX);
-		return { text: work.dialog === undefined ? fitPage(text) : `${boxText(this.about(id), work.dialog, 'open')}\n${fitPage(text)}` };
+		const open = call.asker === 'central' ? await this.openPages(call.key) : '';
+		const page = [rules.length ? webRuleLine(rules) : '', open, fitPage(text)].filter(t => t).join('\n');
+		return { text: work.dialog === undefined ? page : `${boxText(this.about(id), work.dialog, 'open')}\n${page}` };
 	}
 }
 
