@@ -13,7 +13,7 @@ import { readNoteBodyText, readNoteChildren } from '../../reader/common/readerNo
 import { maskSecretsInTextForWeb } from '../../workspacesExplorer/common/aiSecretMask.js';
 import { looksLikeAudio, webAudioFileRefusal } from '../common/anyagentWebAudio.js';
 import { webMediaFileError, webMediaVersion } from '../common/anyagentWebMedia.js';
-import { READER_MIMES, readerNotesForWeb, readerShown, readerValueOf, readingWithId } from '../common/anyagentWebReader.js';
+import { IWebReaderNote, READER_MIMES, readerNotesForWeb, readerShown, readerValueOf, readingWithId } from '../common/anyagentWebReader.js';
 
 export interface IWebFile { readonly uri: URI; readonly name: string; readonly mime: string; readonly size: number; readonly version: string; readonly kind?: 'audio' | 'video' }
 
@@ -22,7 +22,7 @@ interface IReaderCardOfWeb { readonly folder: URI; readonly field: Record<string
 export async function readerInfo(fileService: IFileService, c: IReaderCardOfWeb): Promise<unknown> {
 	const value = readerValueOf(c.field, c.stored);
 	const entries = await readNoteChildren(c.folder, fileService);
-	const notes = readerNotesForWeb(await Promise.all(entries.map(async entry => ({ entry, body: await readNoteBodyText(entry, fileService) }))), value.audioClips ?? [], maskSecretsInTextForWeb);
+	const notes = await withSoundSizes(fileService, c, readerNotesForWeb(await Promise.all(entries.map(async entry => ({ entry, body: await readNoteBodyText(entry, fileService) }))), value.audioClips ?? [], maskSecretsInTextForWeb));
 	const of = { label: String(c.field.label || c.field.id || 'Reader'), kind: 'reader', notes };
 	const shown = readerShown(value, await attachmentNames(fileService, c.folder));
 	if (!shown) {
@@ -37,6 +37,14 @@ export async function readerInfo(fileService: IFileService, c: IReaderCardOfWeb)
 	} catch (err) {
 		return { ...of, doc: 'none', problem: err instanceof Error ? err.message : String(err) }; // the notes are still there
 	}
+}
+
+/** The size of each sound the phone can download; a sound that is not sent has none (playing it says why). */
+function withSoundSizes(fileService: IFileService, c: IReaderCardOfWeb, notes: readonly IWebReaderNote[]): Promise<IWebReaderNote[]> {
+	return Promise.all(notes.map(async note => {
+		const soundSize = note.sound ? await readerFile(fileService, c, note.sound).then(f => f.size, () => undefined) : undefined;
+		return soundSize ? { ...note, soundSize } : note;
+	}));
 }
 
 /** The document the card shows now, or the sound of one of its readings. */

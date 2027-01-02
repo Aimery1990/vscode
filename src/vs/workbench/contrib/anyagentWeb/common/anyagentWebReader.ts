@@ -55,6 +55,8 @@ export interface IWebReaderNote {
 	readonly markdown?: boolean;
 	/** a reading: the variant its sound is asked with */
 	readonly sound?: string;
+	/** the bytes of that sound, when it can be downloaded */
+	readonly soundSize?: number;
 	/** a reading without a sound: why */
 	readonly problem?: string;
 	readonly answer?: string;
