@@ -15,7 +15,7 @@ suite('AnyAgent Web media (CI-332)', () => {
 	test('a request names the card, never a file', () => {
 		assert.deepStrictEqual(parseWebMediaRequest('media.info', { ...of, path: '/etc/passwd' }), { ok: true, request: { workspaceId: 'W', ticketId: 'W-1', cardId: 'video', action: 'info', sound: false } });
 		assert.deepStrictEqual(parseWebMediaRequest('media.piece', { ...of, variant: 'sound', offset: 5, version: 'abc' }), { ok: true, request: { workspaceId: 'W', ticketId: 'W-1', cardId: 'video', action: 'piece', variant: 'sound', offset: 5, version: 'abc' } });
-		assert.deepStrictEqual([{ ...of, card_id: '' }, { ...of, variant: 'x' }, { ...of, offset: -1 }, { ...of, offset: 1.5 }].map(p => parseWebMediaRequest('media.piece', p).ok), [false, false, false, false]);
+		assert.deepStrictEqual([{ ...of, card_id: '' }, { ...of, variant: 'x' }, { ...of, offset: -1 }, { ...of, offset: 1.5 }, { ...of, length: 0 }].map(p => parseWebMediaRequest('media.piece', p).ok), [false, false, false, false, false]);
 	});
 
 	test('the card plays the ticket\'s file, else its own', () => {

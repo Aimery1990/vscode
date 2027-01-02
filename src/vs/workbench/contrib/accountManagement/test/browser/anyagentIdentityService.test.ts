@@ -3,7 +3,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
@@ -77,6 +77,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 	let extensionsRegistered: DeferredPromise<boolean>;
 	let onDidChangeSessions: Emitter<void>;
 	let onDidChangeDeclaredProviders: Emitter<void>;
+	let github: Promise<readonly AuthenticationSession[]>;
 	let declared: { id: string; label: string }[];
 	const file = (p: string) => URI.file(p);
 	const ALICE_SESSION: AuthenticationSession = { id: 's1', accessToken: 't', account: { id: 'a', label: 'Alice (Alice@X.com)' }, scopes: [] };
@@ -88,6 +89,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		await fileService.writeFile(file('/ws/T-1/notes.txt'), VSBuffer.fromString('n'));
 		await fileService.writeFile(file('/ws/plain/readme.txt'), VSBuffer.fromString('r'));
 		sessions = new DeferredPromise();
+		github = Promise.resolve([]);
 		extensionsRegistered = new DeferredPromise();
 		onDidChangeSessions = disposables.add(new Emitter<void>());
 		onDidChangeDeclaredProviders = disposables.add(new Emitter<void>());
@@ -103,7 +105,7 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		const auth = {
 			get declaredProviders() { return declared; },
 			isAuthenticationProviderRegistered: (id: string) => declared.some(p => p.id === id),
-			getSessions: (id: string) => id === 'google' ? sessions.p : id === 'microsoft-sovereign-cloud' ? new Promise(() => { /* never answers */ }) : Promise.resolve([]),
+			getSessions: (id: string) => id === 'google' ? sessions.p : id === 'microsoft-sovereign-cloud' ? new Promise(() => { /* never answers */ }) : id === 'github' ? github : Promise.resolve([]),
 			onDidChangeSessions: onDidChangeSessions.event,
 			onDidRegisterAuthenticationProvider: Event.None,
 			onDidUnregisterAuthenticationProvider: Event.None,
@@ -218,6 +220,46 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		extensionsRegistered.complete(true);
 		await signedOut; // the never-answering provider is not asked (it would time out and keep the state "resolving")
 		assert.strictEqual(service.identityState, 'signedOut');
+	});
+
+	test('UI-280: a provider that does not answer does not hold back an account that is there, or a sign-in meanwhile', async () => {
+		github = new Promise(() => { /* never answers */ });
+		declared = [{ id: 'google', label: 'Google' }, { id: 'github', label: 'GitHub' }];
+		const start = Date.now();
+		const service = createService();
+		extensionsRegistered.complete(true);
+		sessions.complete([]);
+		await timeout(50); // Google has no account; the pass now waits for GitHub
+		assert.strictEqual(service.identityState, 'resolving');
+		sessions = new DeferredPromise();
+		sessions.complete([ALICE_SESSION]);
+		onDidChangeSessions.fire();
+		assert.strictEqual((await service.whenSignedIn()).email, 'alice@x.com');
+		assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
+	});
+
+	test('UI-280: signed in with Google and GitHub: always the Google account, also when GitHub answers first', async () => {
+		github = Promise.resolve([{ ...ALICE_SESSION, id: 's2', account: { id: 'b', label: 'Bob (bob@x.com)' } }]);
+		declared = [{ id: 'github', label: 'GitHub' }, { id: 'google', label: 'Google' }];
+		const service = createService();
+		const shown: (string | undefined)[] = [];
+		disposables.add(service.onDidChangeIdentity(e => shown.push(e.identity?.email)));
+		extensionsRegistered.complete(true);
+		await timeout(50); // GitHub has answered, Google not yet
+		assert.deepStrictEqual([service.identityState, shown], ['resolving', []]);
+		sessions.complete([ALICE_SESSION]);
+		await service.whenSignedIn();
+		onDidChangeSessions.fire(); // asked again: nothing changes
+		await timeout(50);
+		assert.deepStrictEqual(shown, ['alice@x.com']);
+	});
+
+	test('UI-280: none of the four providers has an account: signed out', async () => {
+		declared = ['google', 'github', 'microsoft', 'apple'].map(id => ({ id, label: id }));
+		const service = createService();
+		extensionsRegistered.complete(true);
+		sessions.complete([]);
+		assert.deepStrictEqual([await service.whenIdentityResolved(), service.identityState], [undefined, 'signedOut']);
 	});
 
 	test('the write guard is removed with the service', async () => {

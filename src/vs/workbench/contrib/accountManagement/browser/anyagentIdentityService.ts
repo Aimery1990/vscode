@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -43,6 +44,8 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 	private _extensionsRegistered = false;
 	private _passRunning = false;
 	private _passRequested = false;
+	/** Ends the running pass without a result: what it was asked before is no longer true. */
+	private _passOutdated = new DeferredPromise<undefined>();
 
 	constructor(
 		@IAuthenticationService private readonly _authenticationService: IAuthenticationService,
@@ -70,7 +73,11 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 			return;
 		}
 
-		this._register(this._authenticationService.onDidChangeSessions(() => this._requestPass()));
+		this._register(this._authenticationService.onDidChangeSessions(() => {
+			// UI-280: someone signed in or out: do not wait for the answers of the pass before it
+			this._passOutdated.complete(undefined);
+			this._requestPass();
+		}));
 		this._register(this._authenticationService.onDidRegisterAuthenticationProvider(() => this._requestPass()));
 		this._register(this._authenticationService.onDidUnregisterAuthenticationProvider(() => this._requestPass()));
 		// CI-114: a provider declared later (its extension enabled when a folder becomes trusted) is asked too
@@ -137,9 +144,10 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 			try {
 				do {
 					this._passRequested = false;
-					let result: IIdentityPassResult;
+					this._passOutdated = new DeferredPromise();
+					let result: IIdentityPassResult | undefined;
 					try {
-						result = await this._runPass();
+						result = await Promise.race([this._runPass(), this._passOutdated.p]);
 					} catch (err) {
 						this._logService.warn('[AnyAgentIdentity] Failed to read the auth sessions:', err);
 						result = { identity: undefined, conclusive: false };
@@ -147,7 +155,7 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 					if (this._store.isDisposed) {
 						return;
 					}
-					if (this._machine.applyPass(result)) {
+					if (result && this._machine.applyPass(result)) {
 						this._fire();
 					}
 				} while (this._passRequested);
@@ -165,7 +173,7 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 		const ids = KNOWN_PROVIDERS.filter(id => declared.includes(id) || this._authenticationService.isAuthenticationProviderRegistered(id));
 		let conclusive = this._extensionsRegistered;
 		const unanswered: string[] = [];
-		const results = await Promise.all(ids.map(async providerId => {
+		const answers = ids.map(async providerId => {
 			let timeoutId: ReturnType<typeof setTimeout> | undefined;
 			try {
 				const timeout = new Promise<undefined>(resolve => { timeoutId = setTimeout(() => resolve(undefined), PROVIDER_TIMEOUT_MS); });
@@ -183,12 +191,20 @@ export class AnyAgentIdentityService extends Disposable implements IAnyAgentIden
 			} finally {
 				clearTimeout(timeoutId);
 			}
-		}));
-		if (unanswered.length && this._machine.state === 'resolving') {
+		});
+		// UI-280: the first account in the order of the providers counts, so the ones after it are not waited for
+		// (GitHub did not answer, and the user who had signed in with Google stayed "Not signed in" for 5 s)
+		let found: { providerId: string; session: AuthenticationSession } | undefined;
+		for (const answer of answers) {
+			found = await answer;
+			if (found) {
+				break;
+			}
+		}
+		if (!found && unanswered.length && this._machine.state === 'resolving') {
 			// CI-187: why "signed out" is not certain yet (provider ids only); until then no sign-in screen is shown
 			this._logService.info(`[AnyAgentIdentity] not certain yet: ${unanswered.join(', ')}`);
 		}
-		const found = results.find((r): r is { providerId: string; session: AuthenticationSession } => !!r);
 		if (!found) {
 			return { identity: undefined, conclusive };
 		}
