@@ -452,6 +452,10 @@ export class VoiceModelService extends Disposable implements IVoiceModelService 
 		return undefined;
 	}
 
+	async hasKey(model: IVoiceModel): Promise<boolean> {
+		return model.provider === 'custom' || !!await this.resolveApiKey(model);
+	}
+
 	async testVoiceModel(model: IVoiceModel): Promise<{ success: boolean; message: string }> {
 		const res = await this._testVoiceModel(model);
 		if (res.success || res.message === describeVoiceModelError(res.message)) {

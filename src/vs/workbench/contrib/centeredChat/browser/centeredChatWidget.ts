@@ -5631,7 +5631,7 @@ export class CenteredChatWidget extends Disposable {
 		bold1.textContent = 'Agent Central';
 		content.appendChild(document.createTextNode('!'));
 		append(content, $('br'));
-		content.appendChild(document.createTextNode('I\'m your workspace AI assistant. Select any configured Provider and Model from the toolbar below to start real streaming chat and code operations.'));
+		content.appendChild(document.createTextNode('Ask a question, or say what you would like done. I can explain, write, and work with your tickets and files. If you see "No Model" below, choose an AI model there first.'));
 
 		const time = append(welcomeMsg, $('.centered-chat-msg-time'));
 		time.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });

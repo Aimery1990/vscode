@@ -1446,8 +1446,11 @@ export class AccountManagementDialog extends Disposable {
 				$('span.aas-meta-sep'),
 				$('span', undefined, `Model ID: ${activeModel.modelId}`)
 			));
-			const statusCls = activeModel.connectionStatus === 'connected' ? '.aas-text-success' : activeModel.connectionStatus === 'error' ? '.aas-text-danger' : '';
-			append(activeLeft, $(`div.aas-meta.aas-active-voice-status${statusCls}`, undefined, activeModel.connectionMessage || 'Ready for speech transcription'));
+			const hasKey = await this.voiceModelService.hasKey(activeModel);
+			const statusCls = !hasKey ? '.aas-text-warning' : activeModel.connectionStatus === 'connected' ? '.aas-text-success' : activeModel.connectionStatus === 'error' ? '.aas-text-danger' : '';
+			append(activeLeft, $(`div.aas-meta.aas-active-voice-status${statusCls}`, undefined, hasKey
+				? activeModel.connectionMessage || 'Ready for speech transcription'
+				: `Not ready yet: no API key for ${providerName(activeModel.provider)}. Add one under AI LLM Providers.`)); // (UI-284)
 
 			const activeTestBtn = append(append(activeRow, $('div.aas-row-actions')), settingsButton('Test Active Model', 'secondary'));
 			activeTestBtn.onclick = async () => {

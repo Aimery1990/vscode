@@ -184,6 +184,21 @@ suite('VoiceModelService — UI-180 retired Gemini voice models', () => {
 		assert.ok(models.every(m => !isRetiredGeminiModelId(m.modelId)));
 	});
 
+	test('UI-284: a model is ready only when a transcription finds a key for it; an own server needs none', async () => {
+		const withKey = (creds: object[], key?: string) => store.add(new VoiceModelService(store.add(new InMemoryStorageService()), { getCredentials: async () => creds, getApiKey: async () => key } as unknown as IAgentCredentialService, mainProcessService));
+		const model = (provider: IVoiceModel['provider'], more: Partial<IVoiceModel> = {}): IVoiceModel => ({ id: 'm', name: 'M', provider, modelId: 'x', createdAt: 1, ...more });
+		const google = [{ id: 'c', providerId: 'google', isEnabled: true }];
+		assert.deepStrictEqual({
+			none: await withKey([]).hasKey(model('gemini')),
+			own: await withKey([]).hasKey(model('gemini', { apiKey: 'made-up' })),
+			linked: await withKey([], 'made-up').hasKey(model('openai', { credentialId: 'c' })),
+			sameProvider: await withKey(google, 'made-up').hasKey(model('gemini')),
+			emptyAccount: await withKey(google).hasKey(model('gemini')),
+			otherProvider: await withKey(google, 'made-up').hasKey(model('openai')),
+			server: await withKey([]).hasKey(model('custom'))
+		}, { none: false, own: true, linked: true, sameProvider: true, emptyAccount: false, otherProvider: false, server: true });
+	});
+
 	test('the old 1.5 built-in that was active becomes the active Gemini 2.5 Flash-Lite; a user-added 1.5 model is migrated', async () => {
 		const mine: IVoiceModel = { id: 'my-gemini', name: 'My Gemini 1.5 Flash', provider: 'gemini', modelId: 'gemini-1.5-flash', credentialId: 'cred-1', language: 'zh', createdAt: 5, connectionStatus: 'connected', connectionMessage: 'ok' };
 		const custom: IVoiceModel = { id: 'my-custom', name: 'Local Whisper', provider: 'custom', modelId: 'gemini-1.5-flash', customUrl: 'http://127.0.0.1:1', createdAt: 6 };

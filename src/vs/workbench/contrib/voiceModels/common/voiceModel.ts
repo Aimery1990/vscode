@@ -210,6 +210,8 @@ export interface IVoiceModelService {
 	updateVoiceModel(model: IVoiceModel): Promise<void>;
 	removeVoiceModel(id: string): Promise<void>;
 	testVoiceModel(model: IVoiceModel): Promise<{ success: boolean; message: string }>;
+	/** UI-284: whether a transcription finds a key for this model (an own server may need none). */
+	hasKey(model: IVoiceModel): Promise<boolean>;
 	/**
 	 * Transcribes a recording with the active voice model. A long recording (over ~90 s or 7 MB) is split into parts of
 	 * at most a minute, sent one by one and joined in order; when some parts fail the text of the others is returned with
