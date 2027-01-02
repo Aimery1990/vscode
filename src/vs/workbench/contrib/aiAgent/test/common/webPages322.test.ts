@@ -56,7 +56,7 @@ suite('CI-322 web pages', () => {
 
 	test('steps that never ask', () => {
 		// allow-any-unicode-next-line
-		for (const name of ['Add to cart', 'Go to checkout', 'Checkout', 'Next', 'Next page', 'Search', 'Clear filters', 'Clear search', 'Share', 'Show more', 'Read the post', 'Release notes', 'Payment methods', 'Forward', 'Comments', 'Close', 'Order history', 'Save', 'Continue', '加入购物车', '搜索', '下一页']) {
+		for (const name of ['Add to cart', 'Go to checkout', 'Checkout', 'Next', 'Next page', 'Search', 'Clear filters', 'Clear search', 'Share', 'Show more', 'Read the post', 'Release notes', 'Payment methods', 'Forward', 'Comments', 'Continue with Google', 'Sign in', 'Close', 'Order history', 'Save', 'Continue', '加入购物车', '搜索', '下一页']) {
 			assert.strictEqual(button(name), undefined, name);
 		}
 		assert.strictEqual(button('Send', { isField: true }), undefined);

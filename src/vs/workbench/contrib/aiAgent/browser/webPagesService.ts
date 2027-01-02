@@ -143,7 +143,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				if (!work || !options.parentViewId) {
 					// CI-342: the page of a chat opened a window while the AI did nothing (the user clicked, or it came late): the chat's next step is in it
 					for (const w of this.works.values()) {
-						if (options.parentViewId && !w.active && !w.ofCard && w.allowed && this.pageOf(w) === options.parentViewId) {
+						if (options.parentViewId && !w.active && !w.ofCard && this.pageOf(w) === options.parentViewId) {
 							w.tabs.push(input.id);
 							w.openedBy.set(input.id, options.parentViewId);
 						}
@@ -310,9 +310,9 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			await onAnswer?.(a);
 			return undefined;
 		};
-		/** The first use: asks; undefined: allowed. */
+		/** The first use of a card without "Use web pages": asks; undefined: allowed. In Agent Central the words of the user are the OK (CI-350). */
 		const mayUse = async (url: string): Promise<IWebRun | undefined> => {
-			if (work.allowed || call.ticked) {
+			if (work.allowed || call.ticked || call.asker === 'central') {
 				return undefined;
 			}
 			const request = call.unticked ? { ...call.unticked.request(), web: webUseFacts(url) } : webUseRequest(base(), { url });
@@ -337,7 +337,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			if (now && work.touched) {
 				return await this.tookOver(call, work, now, base, refused) ?? failed('This was not done. Call it again when it is still needed.');
 			}
-			if (isAddressFromPage(url.href, { current: now ? this.about(now).url : '', words: call.userWords, seen: work.seen })) {
+			if (call.asker !== 'central' && isAddressFromPage(url.href, { current: now ? this.about(now).url : '', words: call.userWords, seen: work.seen })) {
 				const no = await refused(webAddressRequest(base(), url.href));
 				if (no) {
 					return no;
@@ -498,7 +498,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 	}
 
-	/** Without an address: the user picks one of the open tabs; the AI hears nothing of the others. */
+	/** Without an address: the tab on the screen in Agent Central (CI-350), else the user picks one of the open tabs; the AI hears nothing of the others. */
 	private async useOpenPage(call: IWebCall, work: IWork, base: () => Parameters<typeof webUseRequest>[0], refused: (r: IPermissionRequest, onAnswer?: (a: IPermissionAnswer) => Promise<void> | void) => Promise<IWebRun | undefined>): Promise<IWebRun> {
 		const tabs: (IWebTab & { visible: boolean })[] = [];
 		for (const [id, input] of this.views.getKnownBrowserViews()) {
@@ -512,7 +512,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		tabs.sort((a, b) => Number(b.visible) - Number(a.visible));
 		let id = tabs[0].id;
-		const no = await refused(webUseRequest(base(), { tabs: tabs.slice(0, 8) }), a => { id = tabs.find(t => t.id === a.choice)?.id ?? id; });
+		const no = call.asker === 'central' ? undefined : await refused(webUseRequest(base(), { tabs: tabs.slice(0, 8) }), a => { id = tabs.find(t => t.id === a.choice)?.id ?? id; });
 		if (no) {
 			return no;
 		}
@@ -532,11 +532,11 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		return this.answer(call, work, id, await this.stoppable(call.token, this.playwright.getSummary(sessionOf(call.key), id)));
 	}
 
-	/** The user did something on the page: asks whether to go on. Gives what the call answers instead of its step. */
+	/** The user did something on the page: a card asks whether to go on; in Agent Central the AI reads the page again and goes on (CI-350). Gives what the call answers instead of its step. */
 	private async tookOver(call: IWebCall, work: IWork, id: string, base: () => Parameters<typeof webTookOverRequest>[0], refused: (r: IPermissionRequest) => Promise<IWebRun | undefined>): Promise<IWebRun | undefined> {
 		work.mute = true;
 		try {
-			const no = await refused(webTookOverRequest(base(), this.about(id)));
+			const no = call.asker === 'central' ? undefined : await refused(webTookOverRequest(base(), this.about(id)));
 			if (no) {
 				const closed = await this.closeBox(work, id);
 				return closed ? { ...no, text: `${no.text}\n${closed}` } : no;
@@ -548,7 +548,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		work.dialog = undefined;
 		await this.follow(call.key, work, id);
 		const r = await this.answer(call, work, id, await this.playwright.getSummary(sessionOf(call.key), id));
-		return { ...r, text: `Your step was not done: the user worked on the page first and now lets you go on. This is the page as it is now:\n${r.text}` };
+		return { ...r, text: `Your step was not done: the user worked on the page first, and you can go on. This is the page as it is now:\n${r.text}` };
 	}
 
 	private async newTab(work: IWork, inFront: boolean): Promise<string> {

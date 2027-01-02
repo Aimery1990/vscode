@@ -13,12 +13,12 @@ import { WebRisk, WEB_RISKS, WEB_RISK_IDS } from './webRisk.js';
  *
  * | What the AI wants                                             | What happens                                      |
  * |---------------------------------------------------------------|---------------------------------------------------|
- * | work on a web page (Agent Central: the first time in a chat;  | asks once                                         |
- * | a card without "Use web pages")                               |                                                   |
- * | work on a tab the user opened                                 | asks which tab; the AI is never told the others   |
+ * | anything in Agent Central that pays, sends, changes nothing   | runs: the words of the user are the OK (CI-350)   |
+ * | work on a web page (a card without "Use web pages")           | asks once                                         |
+ * | work on a tab the user opened (a card)                        | asks which tab; the AI is never told the others   |
  * | pay, order, send, publish, delete, change an account          | asks every time, there is no "Always allow"       |
  * | write into a field for a password, a code or a card number    | the user types it; the AI gets no value of it     |
- * | go on after the user clicked or typed on the page             | asks                                              |
+ * | go on after the user clicked or typed on the page (a card)    | asks                                              |
  * | everything else on that page                                  | runs                                              |
  *
  * One page at a time: no tool takes the id of a page, so the AI cannot name another tab. There is no tool that runs code

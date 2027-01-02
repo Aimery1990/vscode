@@ -59,7 +59,7 @@ const SEND = [words('send(?:s|ing)?|send\\s+.*|submit(?:s|ting)?|submit\\s+.*|re
 // allow-any-unicode-next-line
 words('senden|absenden|abschicken|einreichen|antworten|envoyer|soumettre|répondre|enviar|invia|verzenden|versturen|wyślij|gönder|отправить|ответить'), parts('发送|發送|送出|提交|回复|回覆|转发|轉寄|送信|提出|返信|보내기|전송|제출|답장|أرسل|ارسل|إرسال|ارسال|भेज|सबमिट')];
 
-const ACCOUNT = [words(`(?:change|reset|update|save|set|edit)\\s+(?:.*\\s)?(?:password|passcode|e-?mail|phone|address|username|profile|account|settings|preferences|payment\\s+method|card)|sign\\s*up|register|create\\s+${MY}account|(?:enable|disable|turn\\s+(?:on|off))\\s+.*(?:factor|2fa|login|sign-?in|authentication)|log\\s*out\\s+(?:of\\s+)?(?:all|everywhere).*|continue\\s+with\\s+(?:google|apple|facebook|microsoft|github)|(?:connect|link)\\s+${MY}account|(?:accept|agree)(?:\\s+.*)?\\s+(?:terms|conditions|agreement|contract).*|grant\\s+access|authori[sz]e`),
+const ACCOUNT = [words(`(?:change|reset|update|save|set|edit)\\s+(?:.*\\s)?(?:password|passcode|e-?mail|phone|address|username|profile|account|settings|preferences|payment\\s+method|card)|sign\\s*up|register|create\\s+${MY}account|(?:enable|disable|turn\\s+(?:on|off))\\s+.*(?:factor|2fa|login|sign-?in|authentication)|log\\s*out\\s+(?:of\\s+)?(?:all|everywhere).*|(?:connect|link)\\s+${MY}account|(?:accept|agree)(?:\\s+.*)?\\s+(?:terms|conditions|agreement|contract).*|grant\\s+access|authori[sz]e`),
 // allow-any-unicode-next-line
 words('registrieren|konto erstellen|passwort ändern|s[\'’]inscrire|créer un compte|registrarse|crear cuenta|cadastrar|registrati|зарегистрироваться'), parts('注册|註冊|创建账户|创建账号|修改密码|更改密码|修改密碼|绑定|解绑|授权|授權|新規登録|会員登録|パスワードを変更|회원가입|비밀번호 변경')];
 

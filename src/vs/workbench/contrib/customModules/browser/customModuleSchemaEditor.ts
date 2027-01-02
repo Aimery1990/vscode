@@ -16303,7 +16303,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 
 							const fTop = append(fieldSection, $('div', { style: 'display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; width: 100%;' }));
 							append(fTop, $('label', {
-								style: 'font-size: 11px; font-weight: 600; min-width: 95px; flex-shrink: 0; opacity: 0.9; color: #a855f7;',
+								style: 'font-size: 11px; font-weight: 600; min-width: 95px; flex-shrink: 0; opacity: 0.9; color: #c084fc;',
 								title: 'Extract a specific property/component output. Leave as All Outputs to get the entire output dictionary.'
 							}, 'Field (Optional):'));
 
