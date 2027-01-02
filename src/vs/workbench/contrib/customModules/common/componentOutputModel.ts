@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { nodeRunTimesText, olderRunTime } from './cardRunTimes.js';
 import { INodeRunValues, nodeLogError, OUTPUT_EMPTY_HINTS, OutputPlace } from '../../aiAgent/common/aiAgentOutput.js';
 
 /*
@@ -18,7 +19,7 @@ export interface IComponentOutputModel {
 	readonly state: ComponentOutputState;
 	/** "Succeeded", "Failed", "Skipped", "Not run yet". */
 	readonly statusLabel: string;
-	/** e.g. "Ran 3:47:43 PM · 1.2 s"; empty when it never ran. */
+	/** e.g. "Started: ... · Finished: ... · 1.2 s" (an older run: "Ran 3:47:43 PM · 1.2 s"); empty when it never ran. */
 	readonly meta: string;
 	/** The value as shown (full text; the view may shorten it on screen). */
 	readonly valueText: string;
@@ -95,9 +96,10 @@ export function explainComponentError(error: string): { readonly sentence: strin
 
 /**
  * The Output area of a workflow node component from its run-state values (lastExecution*), or of a ticket card from
- * its saved value (`ticketValue`, used when the card has no lastExecution* values).
+ * its saved value (`ticketValue`, used when the card has no lastExecution* values). `timesShown`: the card has the line with
+ * the times of its run (CI-357).
  */
-export function buildComponentOutputModel(run: INodeRunValues & { readonly ticketValue?: unknown; readonly error?: string }, place: OutputPlace): IComponentOutputModel {
+export function buildComponentOutputModel(run: INodeRunValues & { readonly ticketValue?: unknown; readonly error?: string }, place: OutputPlace, timesShown = false): IComponentOutputModel {
 	const status = run.lastExecutionStatus;
 	const log = typeof run.lastExecutionLog === 'string' ? run.lastExecutionLog : '';
 	const hasTicketValue = run.ticketValue !== undefined && run.ticketValue !== null && run.ticketValue !== '';
@@ -106,8 +108,10 @@ export function buildComponentOutputModel(run: INodeRunValues & { readonly ticke
 	const ignored = /^\[Failed \(ignored\)\]/.test(log);
 	const state: ComponentOutputState = ignored ? 'failed' : status === 'success' ? 'succeeded' : status === 'failed' ? 'failed' : status === 'skipped' ? 'skipped' : (value.text ? 'succeeded' : 'none');
 	const metaParts: string[] = [];
-	if (typeof run.lastExecutedAt === 'string' && run.lastExecutedAt) {
-		metaParts.push(`Ran ${run.lastExecutedAt}`);
+	const older = olderRunTime(run);
+	const when = older ? `Ran ${older}` : timesShown ? '' : nodeRunTimesText(run);
+	if (when) {
+		metaParts.push(when);
 	}
 	const dur = state !== 'none' && run.lastExecutionDurationMs !== undefined ? formatDuration(run.lastExecutionDurationMs) : '';
 	if (dur) {

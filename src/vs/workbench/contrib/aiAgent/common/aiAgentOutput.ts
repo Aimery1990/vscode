@@ -396,6 +396,8 @@ export interface INodeRunValues {
 	readonly lastExecutionOutput?: unknown;
 	readonly lastExecutionLog?: unknown;
 	readonly lastExecutionDurationMs?: unknown;
+	/** CI-357: ISO times of the start and the end. */
+	readonly lastStartedAt?: unknown;
 	readonly lastExecutedAt?: unknown;
 	readonly lastAiAgentRun?: unknown;
 }

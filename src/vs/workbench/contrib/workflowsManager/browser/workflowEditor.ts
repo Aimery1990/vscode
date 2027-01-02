@@ -285,6 +285,7 @@ interface IWfComponent extends ICustomField {
 	lastExecutionOutput?: unknown;
 	lastExecutionStatus?: string;
 	lastExecutionDurationMs?: unknown;
+	lastStartedAt?: unknown;
 	lastExecutedAt?: unknown;
 	lastExecutionExitCode?: unknown;
 	/** CI-168: an AI Agent node's last run record. */
@@ -1790,6 +1791,18 @@ export class WorkflowEditor extends EditorPane {
 				this._saveFlowchartData(true);
 			}
 			this._refreshCanvas();
+		}));
+
+		// CI-357: a component of this workflow starts: only its line "Started: ..." in the node's open settings changes
+		this._contentDisposables.add(this._workflowExecutionService.onDidStartNodeComponent(({ workflowUri, nodeId, componentId, startedAt }) => {
+			if (workflowUri !== this._workflowUri?.toString()) {
+				return;
+			}
+			const comp = this._data?.nodes?.find(n => n.id === nodeId)?.pipeline?.find(s => s.component?.id === componentId)?.component;
+			if (comp) {
+				wfComponent(comp).lastStartedAt = startedAt;
+				this._nodeEditorInputsByNodeId.get(nodeId)?.notifyComponentStarted(componentId, startedAt);
+			}
 		}));
 
 		this._contentDisposables.add(this._workflowExecutionService.onDidUpdateNodeComponents(({ workflowUri, nodeId, node }) => {

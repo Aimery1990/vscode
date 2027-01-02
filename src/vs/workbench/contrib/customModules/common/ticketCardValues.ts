@@ -178,7 +178,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			userPromptsLocked: { kind: 'list', note: 'true / false per user prompt (page lock)', check: v => (v as unknown[]).every(x => x === null || typeof x === 'boolean') ? undefined : 'must be a list of true / false' },
 			preInjectedLocked: { kind: 'boolean', note: 'page lock' }
 		},
-		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt', 'note', 'turns', 'check'],
+		runKeys: ['output', 'lastExecuted', 'executedAt', 'lastSentPayload', 'prompt', 'interpolatedPrompt', 'note', 'turns', 'check', 'runStartedAt', 'runFinishedAt'],
 		plainText: 'read as the user prompt (the page shows it only when the template has no pre-injected prompt); write {userPrompts: [...]} instead'
 	},
 	ai_agent: {
@@ -267,7 +267,7 @@ const CARD_VALUE_SPECS: Readonly<Record<string, ICardValueSpec>> = {
 			variables: { kind: 'list', note: 'this ticket\'s variable table [{key, value, id?}], replaces the template\'s (template setting credentials); a secret value as {{credential:Title/item}}', check: objectListCheck({ id: 'text', key: 'text', value: 'text' }, ['key']) },
 			loginCredentials: { kind: 'list', note: 'login credentials [{key: "username" | "password", value: "{{credential:Title/item}}"}]; they replace a template variable of the same name', check: objectListCheck({ id: 'text', key: 'text', value: 'text' }, ['key', 'value'], item => parseSingleCredentialRef(String(item.value)) ? undefined : `'value' must be exactly one credential reference {{credential:Title/item}}`) }
 		},
-		runKeys: ['content', 'lastFetched', 'resolvedUrl'],
+		runKeys: ['content', 'lastFetched', 'resolvedUrl', 'runStartedAt', 'runFinishedAt'],
 		olderKeys: ['credentials'],
 		plainText: 'the URL'
 	},

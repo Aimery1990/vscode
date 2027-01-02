@@ -143,7 +143,7 @@ export function accAdoptSettingsCard(card: HTMLElement): void {
 		return;
 	}
 	for (const child of Array.from(card.children)) {
-		if (!isHTMLElement(child) || child.classList.contains('card-header') || child.classList.contains('acc-panel') || child.classList.contains(ACC_HIDDEN_CLASS)) {
+		if (!isHTMLElement(child) || child.classList.contains('card-header') || child.classList.contains('acc-run-times') || child.classList.contains('acc-panel') || child.classList.contains(ACC_HIDDEN_CLASS)) {
 			continue;
 		}
 		child.classList.add('acc-panel', 'acc-adopt-panel');

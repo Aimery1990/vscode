@@ -93,9 +93,12 @@ export interface ITicketLastRunCard {
 	readonly type?: string;
 	/** `ignored`: it failed with Ignore error on (CI-71); `skipped`: disabled, did not run (CI-78). */
 	readonly status: 'success' | 'failed' | 'ignored' | 'skipped';
-	/** ISO time this result was recorded. */
+	/** ISO time this result was recorded: for a run of the whole ticket, the end of that run. */
 	readonly at: string;
 	readonly durationMs?: number;
+	/** CI-357: when this card itself started and finished (ISO). Missing in older records. */
+	readonly startedAt?: string;
+	readonly endedAt?: string;
 	readonly error?: string;
 }
 
@@ -107,6 +110,8 @@ export interface ITicketRunStepLike {
 	readonly fieldType?: string;
 	readonly error?: string;
 	readonly durationMs?: number;
+	readonly startedAt?: string;
+	readonly endedAt?: string;
 	readonly failureIgnored?: boolean;
 	readonly details?: { readonly [key: string]: unknown };
 }
@@ -196,6 +201,8 @@ function parseLastRunCards(value: unknown): ITicketLastRunCard[] {
 			status: o.status as ITicketLastRunCard['status'],
 			at: o.at,
 			...(typeof o.durationMs === 'number' && Number.isFinite(o.durationMs) ? { durationMs: o.durationMs } : {}),
+			...(typeof o.startedAt === 'string' && o.startedAt ? { startedAt: o.startedAt } : {}),
+			...(typeof o.endedAt === 'string' && o.endedAt ? { endedAt: o.endedAt } : {}),
 			...(typeof o.error === 'string' && o.error ? { error: o.error } : {})
 		});
 	}
@@ -212,6 +219,8 @@ export function lastRunCardFromStep(step: ITicketRunStepLike, at: string): ITick
 		status,
 		at,
 		...(typeof step.durationMs === 'number' && Number.isFinite(step.durationMs) ? { durationMs: step.durationMs } : {}),
+		...(step.startedAt ? { startedAt: step.startedAt } : {}),
+		...(step.endedAt ? { endedAt: step.endedAt } : {}),
 		...(step.error && (status === 'failed' || status === 'ignored') ? { error: truncate(step.error, 500) } : {})
 	};
 }

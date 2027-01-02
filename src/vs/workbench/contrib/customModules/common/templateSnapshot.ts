@@ -93,7 +93,7 @@ export function isSnapshotTicketType(type: string | undefined): boolean {
 /** Run results and debug state a template file may still carry; never part of the structure. */
 const TRANSIENT_FIELD_KEYS = new Set([
 	'lastSentPrompt', 'lastSentPayload', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs',
-	'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData', 'structuredData',
+	'lastStartedAt', 'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData', 'structuredData',
 	'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'checkLastResult', 'lastResolvedUrl', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
 ]);
 

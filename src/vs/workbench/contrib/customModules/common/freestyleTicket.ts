@@ -177,7 +177,7 @@ export function normalizeFreestyleSchema(raw: unknown): ICustomModule | undefine
 /** Runtime-only keys the designer / detail page put on components; they are never stored in the structure. */
 const TRANSIENT_FIELD_KEYS = [
 	'lastSentPrompt', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs',
-	'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData',
+	'lastStartedAt', 'lastExecutedAt', 'lastExecutionExitCode', 'pythonOutput', 'pythonResult', 'pythonStructuredData',
 	'structuredData', 'debugPromptOutput', 'debugSqlOutput', 'debugOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck'
 ];
 

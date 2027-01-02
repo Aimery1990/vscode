@@ -137,6 +137,8 @@ function setValue(config: IGitComponentConfig, key: GitConfigKey, value: string 
 }
 
 export interface IGitResultViewOptions {
+	/** CI-357: the card shows when it ran in its line of times. */
+	readonly timesShown?: boolean;
 	readonly onCopy: (text: string) => void;
 	/** Shows a "Running" badge instead of the result. */
 	readonly running?: boolean;
@@ -173,7 +175,7 @@ export function renderGitResultView(parent: HTMLElement, result: IGitRunResult |
 			$('span.codicon.codicon-git-branch', { style: 'font-size: 11px; margin-right: 3px;' }),
 			`${result.branch || '?'}${result.commit ? ` @ ${result.commit}` : ''}`));
 	}
-	if (result.executedAt) {
+	if (result.executedAt && !options.timesShown) {
 		const at = new Date(result.executedAt);
 		if (!isNaN(at.getTime())) {
 			append(header, $('span', { style: 'opacity: 0.55;' }, at.toLocaleString()));

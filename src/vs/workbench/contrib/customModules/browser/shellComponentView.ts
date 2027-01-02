@@ -256,6 +256,8 @@ export function renderShellConfirmBar(parent: HTMLElement, storageService: IStor
 // ---------------------------------------------------------------------------------------------
 
 export interface IShellResultViewOptions {
+	/** CI-357: the card shows when it ran in its line of times. */
+	readonly timesShown?: boolean;
 	readonly onCopy: (text: string) => void;
 	/** Shows a "Running" badge instead of the result. */
 	readonly running?: boolean;
@@ -293,7 +295,7 @@ export function renderShellResultView(parent: HTMLElement, result: IShellRunResu
 	append(header, $('span', { style: 'opacity: 0.8;', title: `Shell and working directory: ${result.cwd}` },
 		$('span.codicon.codicon-terminal', { style: 'font-size: 11px; margin-right: 3px;' }),
 		`${result.shell}${result.cwd ? ` · ${result.cwd}` : ''}`));
-	if (result.executedAt) {
+	if (result.executedAt && !options.timesShown) {
 		const at = new Date(result.executedAt);
 		if (!isNaN(at.getTime())) {
 			append(header, $('span', { style: 'opacity: 0.55;' }, at.toLocaleString()));

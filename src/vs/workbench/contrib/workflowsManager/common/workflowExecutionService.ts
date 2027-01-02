@@ -102,6 +102,15 @@ export interface IWorkflowResumeOptions {
 /** CI-136: what stopWorkflow did. */
 export type IWorkflowStopOutcome = { readonly stopped: true } | { readonly stopped: false; readonly error: string };
 
+/** CI-357: a component of a node starts to run (again, for a retry). */
+export interface INodeComponentStart {
+	readonly workflowUri: string;
+	readonly nodeId: string;
+	readonly componentId: string;
+	/** ISO time. */
+	readonly startedAt: string;
+}
+
 export interface IWorkflowExecutionService {
 	readonly _serviceBrand: undefined;
 
@@ -109,6 +118,8 @@ export interface IWorkflowExecutionService {
 	readonly onDidEmitLog: Event<{ runId: string; log: IWorkflowLogEntry }>;
 	readonly onDidDisplayVariable: Event<IWorkflowDisplayCard>;
 	readonly onDidUpdateNodeComponents: Event<{ workflowUri: string; nodeId: string; node: { pipeline?: unknown } }>;
+	/** Its results follow with `onDidUpdateNodeComponents`. */
+	readonly onDidStartNodeComponent: Event<INodeComponentStart>;
 	/**
 	 * CI-241: the user removed runs of a workflow: `runIds` deleted from Run History, or every run (no `runIds`: Clear All
 	 * Run History, Reset of the whole workflow). An open canvas drops the component results of those runs

@@ -6,7 +6,7 @@ import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { planAnyAgentWebRequest } from '../../common/anyagentWebRequests.js';
 import {
-	agentCardStateForWeb, cardPermissionForWeb, findWebCard, parsePermissionKey, WEB_LIVE_TEXT_MAX, WEB_RUN_REPEAT_MS, WEB_RUNNABLE_CARD_BUTTONS, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb
+	addCardRunTimesForWeb, agentCardStateForWeb, cardPermissionForWeb, findWebCard, parsePermissionKey, WEB_LIVE_TEXT_MAX, WEB_RUN_REPEAT_MS, WEB_RUNNABLE_CARD_BUTTONS, webCardRunMessage, webCardRunRefusal, webRunEndState, webRunTooSoon, workflowRunForWeb
 } from '../../common/anyagentWebCardRun.js';
 
 suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', () => {
@@ -124,5 +124,17 @@ suite('AnyAgent Web: card Run, Stop and workflow Resume (UI-195 / ANYAG-0940)', 
 		assert.strictEqual(planAnyAgentWebRequest('permission.answer', { ticket_id: 'W-0001', request_id: 'r1' }).kind, 'error');
 		assert.deepStrictEqual(cardPermissionForWeb({}), {});
 		assert.deepStrictEqual(cardPermissionForWeb({ permission_answered: { id: 'r', by: 'your computer' }, left_out: ['l'] }), { permission_answered: { id: 'r', by: 'your computer' }, left_out: ['l'] });
+	});
+
+	test('CI-357: the page gets when each card\'s last run started and finished; an unknown end is left out', () => {
+		const ticket: Record<string, unknown> = {
+			schema_definition: { fields: [{ id: 'sh', label: 'Shell', type: 'shell' }, { id: 'ask', label: 'Ask', type: 'prompt' }, { id: 'old', label: 'Old', type: 'prompt' }, { id: 'n', label: 'Name', type: 'text' }] },
+			self_defined_data: { Shell: JSON.stringify({ shellLastResult: { ok: true, durationMs: 4000, executedAt: '2027-01-01T10:00:04.000Z' } }), Ask: '{"output":"x"}', Old: '{"output":"x","lastExecuted":"12/20/2026, 9:17:26 PM"}' }
+		};
+		addCardRunTimesForWeb(ticket, [{ id: 'ask', label: 'Ask', status: 'success', at: '2027-01-01T11:00:00.000Z', startedAt: '2027-01-01T10:30:00.000Z', endedAt: '2027-01-01T10:30:05.000Z' }, { id: 'old', label: 'Old', status: 'success', at: '2027-01-01T11:00:00.000Z', durationMs: 20 }]);
+		assert.deepStrictEqual(ticket.card_run_times, {
+			sh: { started_at: '2027-01-01T10:00:00.000Z', ended_at: '2027-01-01T10:00:04.000Z' },
+			ask: { started_at: '2027-01-01T10:30:00.000Z', ended_at: '2027-01-01T10:30:05.000Z' }
+		});
 	});
 });

@@ -78,20 +78,20 @@ export function pythonExitBadge(exitCode: number | undefined): { readonly text: 
 
 export type PythonRunTone = 'ok' | 'failed' | 'neutral';
 
-/** The status pill of a rendered card (page render / reopen): the latest run's time, duration and outcome. */
-export function pythonRunStatus(info: IPythonRunInfo): { readonly text: string; readonly tone: PythonRunTone } {
+/** The status pill of a rendered card (page render / reopen): the latest run's duration and outcome; `withTime`: also its time. */
+export function pythonRunStatus(info: IPythonRunInfo, withTime = true): { readonly text: string; readonly tone: PythonRunTone } {
 	if (!info.lastExecuted) {
 		return { text: 'Ready to execute', tone: 'neutral' };
 	}
-	const at = info.lastExecuted.substring(0, 16);
+	const at = withTime ? `: ${info.lastExecuted.substring(0, 16)}` : '';
 	const ms = info.durationMs !== undefined ? durationText(info.durationMs) : '';
 	if (info.exitCode === undefined) {
-		return { text: `Executed: ${at} (${ms || 'ok'})`, tone: 'neutral' };
+		return { text: `Executed${at} (${ms || 'ok'})`, tone: 'neutral' };
 	}
 	const detail = [ms, `exit ${info.exitCode}`].filter(Boolean).join(', ');
 	return info.exitCode === 0
-		? { text: `Executed: ${at} (${detail})`, tone: 'ok' }
-		: { text: `Failed: ${at} (${detail})`, tone: 'failed' };
+		? { text: `Executed${at} (${detail})`, tone: 'ok' }
+		: { text: `Failed${at} (${detail})`, tone: 'failed' };
 }
 
 export const PYTHON_RUN_TONE_COLOR: Readonly<Record<PythonRunTone, string>> = { ok: '#4ade80', failed: '#f87171', neutral: '' };

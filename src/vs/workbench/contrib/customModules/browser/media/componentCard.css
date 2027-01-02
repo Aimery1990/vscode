@@ -60,6 +60,7 @@
 	gap: 6px 10px;
 	margin: 0 !important;
 	min-width: 0;
+	min-height: 26px; /* (room for the run's badge: the card does not move when it comes) */
 }
 .acc-card-header-main {
 	display: flex;
@@ -109,6 +110,26 @@
 	margin-left: auto;
 	min-width: 0;
 	max-width: 100%;
+}
+/* CI-357: when the card's run started and finished: left of the "-> var" chip, else a line of its own */
+.acc-run-times {
+	min-width: 0;
+	font-size: 11px;
+	line-height: 16px;
+	opacity: 0.7;
+}
+.acc-run-time {
+	display: inline-block;
+	white-space: nowrap;
+}
+.acc-card-subline > .acc-run-times {
+	flex: 1 1 0;
+}
+.acc-card-subline + .acc-run-times {
+	margin-top: -6px;
+}
+.acc-card-subline.acc-card-subline-times {
+	flex-wrap: nowrap;
 }
 .acc-card-footer {
 	display: flex;

@@ -20,7 +20,7 @@ import { TicketDataEngine } from '../../workspacesExplorer/browser/tools/ticketD
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { isSubWorkflowTicketType } from '../../customModules/common/subWorkflowType.js';
 import { buildCustomModulesVisualMap, CustomModulesVisualMap, resolveTicketTypeVisual } from '../../workspacesExplorer/browser/ticketRowVisuals.js';
-import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, listProblemTickets, PROBLEM_LIST_CAP, PROBLEM_LIST_HINT } from '../../workspacesExplorer/common/ticketFailure.js';
+import { collectFailingDescendants, countFailing, describeFailingFraction, describeProblemsBelow, describeTicketFailure, listProblemTickets, PROBLEM_LIST_CAP, PROBLEM_LIST_HINT, readTicketLastRunRecord } from '../../workspacesExplorer/common/ticketFailure.js';
 import { countSubtree, describeChildCountPill, ITicketSubtreeFolder, ITicketSubtreeNode, ITicketSubtreeSummary } from '../../workspacesExplorer/common/ticketSubtreeCount.js';
 import { parseWorklogEntries, worklogEntriesNewestFirst } from '../../workspacesExplorer/common/ticketWorklogPaging.js';
 import { formatWorklogHeadingForDisplay } from '../../workspacesExplorer/common/worklogTime.js';
@@ -37,6 +37,7 @@ import { aiAgentRunStatus } from '../../aiAgent/common/aiAgentOutput.js';
 import { RUN_LOG_FOLDER } from '../../aiAgent/common/aiAgentRunLog.js';
 import { addAiAgentSettingsForWeb, aiAgentCardsWithRuns, copyFieldsWithoutRunDetails, markedNotCheckedForWeb, withoutRunDetailsForWeb } from '../common/anyagentWebAiAgent.js';
 import { markTemplateSounds, ttsFieldsOf } from '../common/anyagentWebAudio.js';
+import { addCardRunTimesForWeb } from '../common/anyagentWebCardRun.js';
 import { addWebFolderNodes, IAnyAgentWebCountPill, IAnyAgentWebProblemTicket, IAnyAgentWebTreeNode, webFolderNodes } from '../common/anyagentWebRequests.js';
 
 /** At most this many Work Log entries (newest first) and characters per entry go to the website. */
@@ -327,6 +328,8 @@ export class AnyAgentWebDetails {
 		// UI-113: what the copy buttons copy: the folder on the computer ("Copy Path") and the ticket JSON of the tree's
 		// "Copy Ticket Content (JSON)" (secrets masked, without the Voice Note recordings)
 		result.folder_path = folder.fsPath;
+		// CI-357: when each card's last run started and finished
+		addCardRunTimesForWeb(result, (await readTicketLastRunRecord(this.fileService, folder))?.cards);
 		// UI-211: the AI Agent cards whose runs can be listed (agent.runs)
 		let runFiles: string[] = [];
 		try {

@@ -30,7 +30,7 @@ export interface ITemplateLiveMerge {
 
 /** Bookkeeping of a template and results of test runs on a component: no content. */
 const NO_CONTENT = new Set(['fields', 'id', 'storageScope', 'updatedAt', 'version', 'versionHash']);
-const RUN_RESULTS = new Set(['lastSentPrompt', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt',
+const RUN_RESULTS = new Set(['lastSentPrompt', 'lastExecutionLog', 'lastExecutionOutput', 'lastExecutionStatus', 'lastExecutionDurationMs', 'lastStartedAt', 'lastExecutedAt',
 	'lastExecutionExitCode', 'lastAiAgentRun', 'pythonOutput', 'pythonResult', 'pythonStructuredData', 'structuredData', 'debugPromptOutput', 'lastPromptTurns',
 	'lastPromptCheck', 'debugSqlOutput', 'debugOutput', 'tableRows']);
 
