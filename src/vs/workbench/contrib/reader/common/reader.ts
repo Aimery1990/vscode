@@ -65,6 +65,8 @@ export interface IReaderCardValue {
 	 * default {@link READER_DEFAULT_SPLIT}.
 	 */
 	readonly splitFraction?: number;
+	/** Card 10: the share of the Notes box (0 - 1) in the height the Notes and the chat share. Unset: the default heights. */
+	readonly notesFraction?: number;
 	/**
 	 * DEMOW-0159 card 8: the websites this card opened, oldest first. They stand in the File dropdown next to the
 	 * files (their name is the title of the page, the address behind it) and are stored with the card value, so a
@@ -94,6 +96,26 @@ export const READER_DEFAULT_SPLIT = 0.58;
 export const READER_MIN_LEFT_WIDTH = 200;
 /** DEMOW-0159 card 7: the least width of the right column (the notes and the chat) while the two columns stand side by side. */
 export const READER_MIN_RIGHT_WIDTH = 260;
+/** Card 10: the height of the chat when the user did not drag the line between the Notes and the chat. */
+export const READER_CHAT_HEIGHT = 372;
+/** Card 10: the least height of the messages of the chat (`min-height` of the messages in media/reader.css). */
+export const READER_MIN_MESSAGES_HEIGHT = 80;
+/** Card 10: the least height of the Notes box: its title row and a little of its content. */
+export const READER_MIN_NOTES_HEIGHT = 100;
+/** Card 10: the gap between the Notes box and the chat. */
+export const READER_ROW_GAP = 8;
+
+/**
+ * Card 10: the height of the chat in a right column of `height` pixels: the share the user dragged to (else the default),
+ * never below `leastChat` (its header, 80 px of messages and the whole input area) and never so high that the Notes box
+ * loses its title row.
+ */
+export function readerChatHeight(height: number, notesFraction: number | undefined, leastChat: number): number {
+	const room = Math.max(0, height - READER_ROW_GAP);
+	const wanted = notesFraction === undefined ? READER_CHAT_HEIGHT : room * (1 - notesFraction);
+	return Math.round(Math.max(Math.min(wanted, room - READER_MIN_NOTES_HEIGHT), Math.min(leastChat, room - READER_MIN_NOTES_HEIGHT / 2)));
+}
+
 /** The gap between the two columns of a Reader card (`.reader-columns` in media/reader.css), in pixels. */
 export const READER_COLUMN_GAP = 10;
 
@@ -418,6 +440,7 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 	// DEMOW-0159 card 7: the share of the left column the user dragged the sash to (a card without one has none saved
 	// and the card uses the default; the key stays out of the result so a round-trip of such a value stays deep-equal)
 	const splitFraction = readerSplitOf(source['splitFraction']);
+	const notesFraction = readerSplitOf(source['notesFraction']);
 	// DEMOW-0159 card 8: the websites of this card and the one the left column shows now. A website without an address
 	// is left out (it could never be opened); a websiteUrl that is not one of them is kept only when it is an http or
 	// https address, so a hand-written value never breaks the card.
@@ -432,6 +455,7 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 		audioClips: parseAudioClips(source['audioClips']),
 		...(autoplayClip ? { autoplayClip } : {}),
 		...(splitFraction === undefined ? {} : { splitFraction }),
+		...(notesFraction === undefined ? {} : { notesFraction }),
 		...(websites ? { websites } : {}),
 		...(websiteUrl ? { websiteUrl } : {}),
 	};
@@ -485,6 +509,9 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 	// value (a card without one writes no such key, as before)
 	if (readerSplitOf(source.splitFraction) !== undefined) {
 		result['splitFraction'] = source.splitFraction;
+	}
+	if (readerSplitOf(source.notesFraction) !== undefined) {
+		result['notesFraction'] = source.notesFraction;
 	}
 	// DEMOW-0159 card 8: the websites of this card and the one shown now, so a re-open of the ticket goes back to the
 	// same website (a card without any writes no such key, as before)

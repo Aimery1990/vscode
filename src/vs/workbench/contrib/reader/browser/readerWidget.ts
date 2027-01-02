@@ -33,7 +33,7 @@ import { makeReaderMaterialProvider, makeWebsiteMaterialProvider } from './reade
 import type { IReaderMaterialProvider } from '../../centeredChat/browser/readerMaterialEntry.js';
 import { ReaderTts } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
-import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, readerWebsiteAddressOf, readerWebsiteLabel, readerWebsiteUrlIn, READER_DEFAULT_SPLIT, READER_MIN_LEFT_WIDTH, READER_MIN_RIGHT_WIDTH, READER_COLUMN_GAP, readerSplitOf } from '../common/reader.js';
+import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, readerWebsiteAddressOf, readerWebsiteLabel, readerWebsiteUrlIn, READER_DEFAULT_SPLIT, READER_MIN_LEFT_WIDTH, READER_MIN_RIGHT_WIDTH, READER_COLUMN_GAP, READER_ROW_GAP, READER_CHAT_HEIGHT, readerChatHeight, readerSplitOf } from '../common/reader.js';
 // DEMOW-0159 card 8: the website in the left column (the program's own browser, placed in the card)
 import { ReaderWebsiteView, type ReaderWebsiteAction } from './readerWebsiteView.js';
 
@@ -154,12 +154,18 @@ export class ReaderWidget extends Disposable {
 	private readonly element: HTMLElement;
 	private readonly leftPane: HTMLElement;
 	private readonly rightPane: HTMLElement;
+	/** Card 10: the box of the two columns (the rows of a stacked card follow the height the chat needs). */
+	private readonly columns: HTMLElement;
 	/** DEMOW-0159 card 7: the draggable line between the two columns (the sash of the program's own one). */
 	private readonly sash: Sash;
 	/** DEMOW-0159 card 7: the share of the left column this card has (0 - 1); saved with the card value. */
 	private splitFraction: number;
 	/** DEMOW-0159 card 7: the width of the left column when a drag of the sash started (the drag moves it from there). */
 	private splitDragLeft = 0;
+	/** Card 10: the draggable line between the Notes box and the chat, and the share of the Notes box (unset: the default heights). */
+	private readonly rowSash: Sash;
+	private notesFraction: number | undefined;
+	private rowDragHeight = 0;
 	private readonly notesHost: HTMLElement;
 	private readonly chatHost: HTMLElement;
 	private readonly fileSelect: HTMLSelectElement;
@@ -273,7 +279,7 @@ export class ReaderWidget extends Disposable {
 		this._register(addDisposableListener(this.element, EventType.KEY_DOWN, () => { this.rememberCardPlace(); }, true));
 
 		// --- two columns ---
-		const columns = append(this.element, $('div.reader-columns'));
+		const columns = this.columns = append(this.element, $('div.reader-columns'));
 
 		this.leftPane = append(columns, $('div.reader-left'));
 		this.leftPane.style.border = `1px solid ${READER_THEME.panelBorder}`;
@@ -330,6 +336,31 @@ export class ReaderWidget extends Disposable {
 		this.chatHost = append(this.rightPane, $('div.reader-chat-host'));
 		this.chatHost.style.border = `1px solid ${READER_THEME.panelBorder}`;
 
+		// --- card 10: the sash between the Notes box and the chat (the same sash and look as between the columns) ---
+		this.notesFraction = readerSplitOf(value.notesFraction);
+		this.rowSash = this._register(new Sash(this.rightPane, { getHorizontalSashTop: () => this.chatHost.offsetTop - READER_ROW_GAP / 2 }, { orientation: Orientation.HORIZONTAL }));
+		this._register(this.rowSash.onDidStart(() => {
+			this.rowDragHeight = this.chatHost.offsetHeight;
+			this.element.classList.add('reader-row-dragging');
+		}));
+		this._register(this.rowSash.onDidChange(e => {
+			const room = this.rightPane.clientHeight - READER_ROW_GAP;
+			this.notesFraction = Math.min(1, Math.max(0.001, 1 - (this.rowDragHeight - (e.currentY - e.startY)) / room));
+			this.applyRowLayout();
+			this.notesFraction = 1 - this.chatHost.offsetHeight / room; // (where it stopped, not where the mouse went)
+		}));
+		this._register(this.rowSash.onDidEnd(() => {
+			this.element.classList.remove('reader-row-dragging');
+			if (this.notesFraction !== undefined) {
+				this.updateValue({ notesFraction: Math.round(this.notesFraction * 1000) / 1000 });
+			}
+		}));
+		this._register(this.rowSash.onDidReset(() => {
+			this.notesFraction = undefined;
+			this.applyRowLayout();
+			this.updateValue({ notesFraction: undefined });
+		}));
+
 		// --- the parts ---
 		this.documentView = new ReaderDocumentView(this.leftPane, {
 			fileService: options.fileService,
@@ -357,6 +388,7 @@ export class ReaderWidget extends Disposable {
 			// DEMOW-0159 card 8: while the left column shows a WEBSITE the material is that page (its title, its
 			// address and the text of the page), so a question about "this page" is answered from the page.
 			material: () => this.materialProvider(),
+			onDidChangeLeastHeight: () => this.applyRowLayout(),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
 		this.tts = new ReaderTts({
@@ -392,15 +424,17 @@ export class ReaderWidget extends Disposable {
 			// DEMOW-0159 card 7: the two columns also follow the width of the card at the share of this card, so the
 			// window growing or shrinking keeps the same share (the sash moves with them)
 			this.applySplitLayout(width);
+			this.applyRowLayout();
 		};
 		applyStackLayout(this.element.clientWidth);
 		const layoutObserver = typeof mainWindow.ResizeObserver === 'function'
 			? new mainWindow.ResizeObserver(entries => {
-				const width = entries[entries.length - 1]?.contentRect.width ?? this.element.clientWidth;
+				const width = entries.filter(e => e.target === this.element).pop()?.contentRect.width ?? this.element.clientWidth;
 				applyStackLayout(width);
 			})
 			: undefined;
 		layoutObserver?.observe(this.element);
+		layoutObserver?.observe(this.rightPane); // (the toolbar above it can take a second row)
 		this._register(toDisposable(() => layoutObserver?.disconnect()));
 
 		// DEMOW-0159 card 8: the page follows the card. Another tab, a closed ticket or another ticket in the same place
@@ -1114,6 +1148,23 @@ export class ReaderWidget extends Disposable {
 		// DEMOW-0159 card 8: the page of the left column follows its new width (a sash drag, the one-press wider /
 		// narrower, a window resize): the box it is placed over changed, so it is placed again
 		this.websiteView?.scheduleLayout();
+	}
+
+	/** Card 10: the chat gets the height the user dragged to (or the default one), the Notes box takes the rest. */
+	private applyRowLayout(): void {
+		if (!this.chatHostWidget) {
+			return; // (the chat is being built)
+		}
+		const least = this.chatHostWidget.leastHeight;
+		if (this.element.classList.contains('reader-stacked')) {
+			this.columns.style.gridTemplateRows = `minmax(0, 1fr) 200px ${Math.max(READER_CHAT_HEIGHT, least)}px`;
+			return;
+		}
+		const room = this.rightPane.clientHeight;
+		if (room > 0) {
+			this.chatHost.style.flex = `0 0 ${readerChatHeight(room, this.notesFraction, least)}px`;
+			this.rowSash.layout();
+		}
 	}
 
 	/** DEMOW-0159 card 7: the x of the sash inside the two columns: the middle of the gap between them. */

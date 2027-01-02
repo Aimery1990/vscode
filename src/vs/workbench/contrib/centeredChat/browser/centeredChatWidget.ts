@@ -49,6 +49,7 @@ import { SkillCommandMenu } from '../../skills/browser/skillCommands.js';
 import { drawSkillChips, ISkillPickHost, pickSkills, showSkillPicker } from '../../skills/browser/skillPicker.js';
 import { findSkill, parseSkillRef, READ_SKILL_TOOL, READ_SKILL_TOOL_DEF, skillCommand, skillPlaceOfChat } from '../../skills/common/skillText.js';
 // DEMOW-0159 (the chat understands the material): the entry a Reader card hands this chat (see readerMaterialEntry.ts)
+import { IReaderLineParts, readerLineText, readerLineTooltip } from '../common/readerChatLine.js';
 import { IReaderMaterialProvider, IReaderMaterialSend, READER_MATERIAL_TOOL, READER_MATERIAL_TOOL_DEF, readerMaterialSystemPrompt } from './readerMaterialEntry.js';
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
@@ -184,7 +185,7 @@ import { notAllowedForWeb, registerNotAllowed } from '../../aiAgent/common/leftO
 import { PROTECTED_WAIT_SETTING, protectedWaitMsOf } from '../../aiAgent/common/agentProtection.js';
 import { AgentWorkspaceChip } from './agentWorkspaceChip.js';
 import { chatWorkspace, chatWorkspacePromptBlock, IChatModelChoice, IWebChatModels, modelsOfCredential, parseWebModelChoice, parseWebWorkspaceChoice, resolveChatModel, sameChatModel, webChatModels, workspaceCodeOf } from '../common/agentCentralChatSettings.js';
-import { AGENT_CENTRAL_THINKING_LEVELS, AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, talkOnPagePrompt, quickSystemPrompt, thinkingSettings } from '../common/agentCentralThinking.js';
+import { AGENT_CENTRAL_THINKING_LEVELS, AGENT_CENTRAL_THINKING_STORAGE_KEY, AgentCentralThinking, centralRequestParts, chatThinking, DEFAULT_AGENT_CENTRAL_THINKING, parseThinking, talkOnPagePrompt, quickSystemPrompt, THINKING_LABELS, thinkingSettings } from '../common/agentCentralThinking.js';
 import { thinkingApiOf, thinkingHint } from '../../aiAgent/common/agentEffort.js';
 import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { openPicture } from '../../aiAgent/browser/modelImage.js';
@@ -2876,8 +2877,78 @@ export class CenteredChatWidget extends Disposable {
 	 */
 	public attachDockedForReader(host: HTMLElement, options?: { readonly key?: string }): void {
 		this.readerKey = (options?.key ?? '').trim() || undefined;
+		this.inReader = true;
 		this.attachDocked(host);
 		this.show();
+	}
+
+	/** Reader card 10: this chat is inside a Reader card: no "Agent Central" in its header, its chips and pickers fold into one line. */
+	private inReader = false;
+	private readerLine: HTMLButtonElement | undefined;
+	private inputArea: HTMLElement | undefined;
+
+	/** The line under the input (only in a Reader card): a click shows the chips and the pickers, a click again folds them away. */
+	private addReaderLine(inputArea: HTMLElement, controlsRow: HTMLElement): void {
+		this.element?.classList.add('agent-central-in-reader');
+		controlsRow.id = `agent-central-reader-settings-${Date.now()}`;
+		const line = this.readerLine = append(inputArea, $<HTMLButtonElement>('button.agent-central-reader-line', { type: 'button', 'aria-controls': controlsRow.id }));
+		append(line, $('span' + ThemeIcon.asCSSSelector(Codicon.chevronRight)));
+		append(line, $('span.agent-central-reader-line-text'));
+		this.viewDisposables.add(addDisposableListener(line, 'mousedown', e => e.preventDefault())); // the cursor stays in the input
+		this.viewDisposables.add(addDisposableListener(line, 'mouseenter', () => this.refreshReaderLine()));
+		this.viewDisposables.add(addDisposableListener(line, 'click', () => this.openReaderLine(line.getAttribute('aria-expanded') !== 'true')));
+		this.viewDisposables.add(toDisposable(() => { this.readerLine = undefined; this.inputArea = undefined; }));
+		const messages = this.messagesContainer;
+		if (messages && typeof mainWindow.ResizeObserver === 'function') {
+			// whoever looked at the latest message still does when the room of the messages changes
+			let height = messages.clientHeight;
+			const observer = new mainWindow.ResizeObserver(() => {
+				// (the scroll event of one step of a drag comes after the next step: the height before tells it)
+				if (!this.messagesScroll || this.messagesScroll.atBottom || messages.scrollHeight - messages.scrollTop - height < 24) {
+					messages.scrollTop = messages.scrollHeight;
+				}
+				height = messages.clientHeight;
+			});
+			observer.observe(messages);
+			this.viewDisposables.add(toDisposable(() => observer.disconnect()));
+		}
+		this.openReaderLine(false);
+	}
+
+	private openReaderLine(open: boolean): void {
+		if (!this.readerLine) {
+			return;
+		}
+		this.element?.classList.toggle('agent-central-reader-folded', !open);
+		this.readerLine.setAttribute('aria-expanded', String(open));
+		const icon = this.readerLine.firstElementChild!;
+		icon.className = ThemeIcon.asClassName(open ? Codicon.chevronDown : Codicon.chevronRight);
+		this.refreshReaderLine();
+	}
+
+	private refreshReaderLine(): void {
+		const line = this.readerLine;
+		if (!line) {
+			return;
+		}
+		const tab = this.focusTracker?.tab, selection = tab && this.focusTracker?.selection;
+		const memory = this.memoryChip?.state;
+		const parts: IReaderLineParts = {
+			material: this.readerMaterialOn ? this.readerMaterial?.label() : undefined,
+			ticketId: tab?.ticketId, tab: tab && describeTabChip(tab),
+			selection: tab && selection ? describeSelectionChip(selection, tab.ticketId) : undefined,
+			model: this.activeModelId || undefined, thinking: THINKING_LABELS[this.currentThinking()],
+			workspace: this.centralWorkspaceCode(), memory: memory?.label
+		};
+		const text = readerLineText(parts);
+		line.lastElementChild!.textContent = text;
+		line.title = `${readerLineTooltip(parts)}\n\nClick to ${line.getAttribute('aria-expanded') === 'true' ? 'hide' : 'change'} these.`;
+		line.setAttribute('aria-label', `Settings of this chat: ${text}`);
+	}
+
+	/** Reader card 10: the parts of this chat that keep their own height (all but the messages). */
+	public get readerFixedParts(): HTMLElement[] {
+		return [this.element?.firstElementChild as HTMLElement | null | undefined, this.voiceNotice, this.inputArea].filter((e): e is HTMLElement => !!e);
 	}
 
 	/**
@@ -2970,6 +3041,7 @@ export class CenteredChatWidget extends Disposable {
 			return;
 		}
 		box.textContent = '';
+		this.refreshReaderLine();
 		const tracker = this.focusTracker;
 		const tab = tracker?.tab;
 		const chip = (cls: string, icon: ThemeIcon, label: string, text: string, tooltip: string) => {
@@ -3425,6 +3497,10 @@ export class CenteredChatWidget extends Disposable {
 			workspaces: () => this.workspaceCodes(),
 			choose: choice => this.setChatWorkspace(choice)
 		}, this.memoryChip.element.firstElementChild as HTMLElement));
+		this.inputArea = inputArea;
+		if (this.inReader) {
+			this.addReaderLine(inputArea, controlsRow);
+		}
 
 		// CI-210: "/" lists "/skills" and the installed skills
 		const commands = this.viewDisposables.add(new SkillCommandMenu(this.inputField, inputArea, this.skillPickHost(), () => this.openSkillPicker()));
@@ -3843,6 +3919,7 @@ export class CenteredChatWidget extends Disposable {
 		}
 		if (sessionId === this.currentSessionId) {
 			this.thinkingControl?.refresh();
+			this.refreshReaderLine();
 		}
 	}
 
@@ -4906,6 +4983,7 @@ export class CenteredChatWidget extends Disposable {
 		// UI-201: the model picker and the Workspace chip show this chat's
 		this.showChatModel();
 		this.workspaceChip?.refresh();
+		this.refreshReaderLine();
 		this.renderSkillChips();
 		const btn = this.chatNameBtn;
 		if (!btn) {
@@ -5387,6 +5465,7 @@ export class CenteredChatWidget extends Disposable {
 			void this.autoModelControl?.refresh();
 			this.modelPickerLabel.title = `Active Model: ${this.activeModelId}`;
 		}
+		this.refreshReaderLine();
 	}
 
 	private toggleModelDropdown(): void {
@@ -5510,6 +5589,7 @@ export class CenteredChatWidget extends Disposable {
 		this.closeModelDropdown();
 		this.inputField?.focus();
 		this.thinkingControl?.refresh();
+		this.refreshReaderLine();
 		thinkingMemory.modelPicked(this.activeCredentialId);
 	}
 
@@ -6601,6 +6681,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		if (this.inputField && spoken === undefined) {
 			this.inputField.value = '';
 		}
+		this.openReaderLine(false);
 		if (sentAttachments.length || spoken === undefined) {
 			this.activeAttachments = spoken === undefined ? [] : this.activeAttachments.filter(a => !sentAttachments.includes(a));
 			this.renderAttachmentTags();

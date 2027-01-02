@@ -179,9 +179,12 @@ try {
 
 	/** Picks the fake model for the chat of the visible Reader card (the user's own choice; the code never changes it). */
 	const pickModel = async () => {
+		// card 10: the pickers of the chat are folded into the line under its input
+		await page.locator('.reader-widget .agent-central-reader-line[aria-expanded="false"]:visible').first().click({ timeout: 2000 }).catch(() => undefined);
 		const picker = page.locator('.reader-widget .reader-chat-host .centered-chat-model-picker-btn:visible').first();
 		if (!(await picker.count())) { return 'no picker'; }
 		await picker.click({ timeout: 8000 }); await sleep(900);
+		await page.locator('.reader-widget .centered-chat-model-search-input').first().fill('gpt-4o-mini').catch(() => undefined); await sleep(300); // (a search unfolds the models of the key)
 		// only the dropdown of the VISIBLE card (the other open card keeps its own, hidden dropdown)
 		const item = page.locator('.reader-widget .reader-chat-host .centered-chat-model-dropdown .centered-chat-model-item:visible[data-model="gpt-4o-mini"]').first();
 		if ((await item.count()) > 0) { await item.click({ timeout: 8000 }); await sleep(900); return 'gpt-4o-mini'; }

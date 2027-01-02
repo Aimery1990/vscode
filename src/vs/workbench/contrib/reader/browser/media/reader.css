@@ -892,3 +892,26 @@
 	color: var(--vscode-errorForeground);
 	margin-bottom: 4px;
 }
+
+/* ==== card 10: the line between the Notes box and the chat ==== */
+.reader-right {
+	position: relative; /* the sash is placed inside it */
+}
+
+.reader-right > .monaco-sash.horizontal {
+	height: 6px;
+	background: var(--vscode-panel-border);
+	cursor: row-resize;
+}
+
+.reader-widget.reader-row-dragging,
+.reader-widget.reader-row-dragging * {
+	user-select: none;
+	-webkit-user-select: none;
+	cursor: row-resize;
+}
+
+.reader-widget.reader-stacked .reader-right > .monaco-sash {
+	display: none;
+}
+/* ==== end of card 10 ==== */

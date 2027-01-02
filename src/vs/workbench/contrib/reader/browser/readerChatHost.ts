@@ -4,12 +4,13 @@
 
 import { addDisposableListener, append, $, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { CenteredChatWidget, ICenteredChatOpenContext } from '../../centeredChat/browser/centeredChatWidget.js';
 import { IReaderMaterialProvider } from '../../centeredChat/browser/readerMaterialEntry.js';
 import { IReaderSelectionContext } from './readerDocumentView.js';
+import { READER_MIN_MESSAGES_HEIGHT } from '../common/reader.js';
 
 /**
  * UI-178 Reader: the right column's lower half — Agent Central embedded in the card, exactly like the
@@ -35,6 +36,8 @@ export interface IReaderChatHostOptions {
 	 * chat sends no material and looks and behaves exactly as before.
 	 */
 	readonly material?: () => IReaderMaterialProvider;
+	/** Card 10: {@link ReaderChatHost.leastHeight} changed (the settings were shown or hidden, an attachment, a longer text). */
+	readonly onDidChangeLeastHeight?: () => void;
 }
 
 /** The minimal shape of the chat widget's session records "Add to note" reads (the widget keeps them private). */
@@ -81,6 +84,11 @@ export class ReaderChatHost extends Disposable {
 		// DEMOW-0159 card 6 (B): the card opens -> the material comes back with it; a later refreshMaterial() only follows
 		// the document (another page, another file) and never turns a material the user turned off back on.
 		this.refreshMaterial(true);
+		if (options.onDidChangeLeastHeight && typeof mainWindow.ResizeObserver === 'function') {
+			const observer = new mainWindow.ResizeObserver(options.onDidChangeLeastHeight);
+			this.widget.readerFixedParts.forEach(part => observer.observe(part));
+			this._register(toDisposable(() => observer.disconnect()));
+		}
 		this._register(this.store);
 		// a right-click on a chat selection opens the Reader menu (Ask AI / Make note / Read aloud / Make ticket...
 		// plus Add to note). The chat widget attaches its own UI-177 menu (Copy, Make ticket...) to its messages
@@ -104,6 +112,14 @@ export class ReaderChatHost extends Disposable {
 
 	get domNode(): HTMLElement {
 		return this.host;
+	}
+
+	/** Card 10: the least height this chat needs: its header, a few lines of messages and its whole input area. */
+	get leastHeight(): number {
+		return this.widget.readerFixedParts.reduce((sum, part) => {
+			const style = mainWindow.getComputedStyle(part);
+			return sum + (part.offsetHeight ? part.offsetHeight + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0) : 0);
+		}, READER_MIN_MESSAGES_HEIGHT + 2 /* the border of the box */);
 	}
 
 	/**

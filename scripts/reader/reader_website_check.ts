@@ -765,9 +765,12 @@ try {
 
 	// --- 7: the chat of the card gets the text of the page -----------------------------------------------------------------
 	await rec('site7_ask', async () => {
+		// card 10: the pickers of the chat are folded into the line under its input
+		await page.locator('.reader-widget .agent-central-reader-line[aria-expanded="false"]:visible').first().click({ timeout: 2000 }).catch(() => undefined);
 		const picker = page.locator('.reader-primitive-card .centered-chat-model-picker-btn:visible').first();
 		if (await picker.count()) {
 			await picker.click({ timeout: 8000 }).catch(() => { }); await sleep(900);
+			await page.locator('.reader-widget .centered-chat-model-search-input').first().fill('gpt-4o-mini').catch(() => undefined); await sleep(300); // (a search unfolds the models of the key)
 			const item = page.locator('.reader-primitive-card .centered-chat-model-dropdown .centered-chat-model-item[data-model="gpt-4o-mini"]').first();
 			if (await item.isVisible().catch(() => false)) { await item.click({ timeout: 8000 }).catch(() => { }); await sleep(900); }
 			else { await page.keyboard.press('Escape').catch(() => { }); } // the card already has this model: nothing to pick
