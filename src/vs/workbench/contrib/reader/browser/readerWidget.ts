@@ -29,10 +29,13 @@ import { ReaderDocumentView, IReaderSelectionContext } from './readerDocumentVie
 import { openPdfDocument } from './media/pdfjsLoader.js';
 import { ReaderNotesView } from './readerNotesView.js';
 import { ReaderChatHost } from './readerChatHost.js';
-import { makeReaderMaterialProvider } from './readerMaterial.js';
+import { makeReaderMaterialProvider, makeWebsiteMaterialProvider } from './readerMaterial.js';
+import type { IReaderMaterialProvider } from '../../centeredChat/browser/readerMaterialEntry.js';
 import { ReaderTts } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
-import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, READER_DEFAULT_SPLIT, READER_MIN_LEFT_WIDTH, READER_MIN_RIGHT_WIDTH, READER_COLUMN_GAP, readerSplitOf } from '../common/reader.js';
+import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, readerWebsiteAddressOf, readerWebsiteLabel, readerWebsiteUrlIn, READER_DEFAULT_SPLIT, READER_MIN_LEFT_WIDTH, READER_MIN_RIGHT_WIDTH, READER_COLUMN_GAP, readerSplitOf } from '../common/reader.js';
+// DEMOW-0159 card 8: the website in the left column (the program's own browser, placed in the card)
+import { ReaderWebsiteView, type ReaderWebsiteAction } from './readerWebsiteView.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
 import type { IReaderNoteEntry } from '../common/readerNotes.js';
@@ -49,6 +52,12 @@ export interface IReaderContextMenuService {
 	addAnswerToNote?(selectedText: string, answer: string, host: IReaderMenuHost): Promise<string | undefined>;
 	/** The note list of one ticket (a driven check can call it). */
 	listNotes?(host: IReaderMenuHost): Promise<IReaderNoteEntry[]>;
+
+	/**
+	 * DEMOW-0159 card 8: one of the four actions of a selection WITHOUT a menu (the buttons above a website in the
+	 * left column): the very same action the menu item of that name runs, with the same result.
+	 */
+	runAction?(action: ReaderWebsiteAction, context: IReaderSelectionContext, host: IReaderMenuHost): void;
 }
 
 /**
@@ -105,6 +114,10 @@ const READER_THEME = {
  *  the 10px gap plus the 260px the notes list and the chat keep: 470px. */
 const READER_STACK_BELOW_WIDTH = 470;
 
+/** DEMOW-0159 card 8: the value a WEBSITE stands under in the File dropdown (`website:<address>`); a file stands under
+ *  its own name, so the two never mix. The dropdown shows the title of the page with its address (readerWebsiteLabel). */
+const READER_WEBSITE_OPTION = 'website:';
+
 /* DEMOW-0142 (fix 2 + DEMOW-0146 + DEMOW-0159): a Read aloud saves the card value and a save can re-draw the
  * ticket page, whose scroll can jump away on its own. The card therefore keeps the place the page stood at for a
  * short moment after a save and puts the page back ONLY when the jump was not made by the user: a scroll right
@@ -153,6 +166,11 @@ export class ReaderWidget extends Disposable {
 	/** DEMOW-0159 (item 1): the cross button right of the File dropdown that removes the selected file. */
 	private readonly removeFileBtn: HTMLButtonElement;
 	private readonly documentView: ReaderDocumentView;
+	/** DEMOW-0159 card 8: the website in the left column (the program's own browser); built the first time one is
+	 *  shown, so a card that only reads files never builds it. */
+	private websiteView: ReaderWebsiteView | undefined;
+	/** DEMOW-0159 card 8: true while the left column shows a website instead of a file. */
+	private websiteShown = false;
 	private readonly notesView: ReaderNotesView;
 	private readonly chatHostWidget: ReaderChatHost;
 	private readonly tts: ReaderTts;
@@ -208,6 +226,11 @@ export class ReaderWidget extends Disposable {
 		this.fileSelect.style.border = `1px solid ${READER_THEME.dropdownBorder}`;
 		this._register(addDisposableListener(this.fileSelect, EventType.CHANGE, () => {
 			const name = this.fileSelect.value;
+			if (name.startsWith(READER_WEBSITE_OPTION)) {
+				// DEMOW-0159 card 8: a website in the list - picking it brings that page back in the left column
+				void this.showWebsite(name.slice(READER_WEBSITE_OPTION.length));
+				return;
+			}
 			const found = this.knownFiles.find(f => f.name === name);
 			if (found) {
 				void this.openFile(found.name);
@@ -230,6 +253,18 @@ export class ReaderWidget extends Disposable {
 		importBtn.style.background = READER_THEME.buttonSecondaryBackground;
 		importBtn.style.color = READER_THEME.buttonSecondaryForeground;
 		this._register(addDisposableListener(importBtn, EventType.CLICK, () => { void this.importDocument(); }));
+
+		// DEMOW-0159 card 8: the button right of Import that opens a website in the left column. Pressing it shows the
+		// website part of the card: its address box (Back, Forward, Reload and the box itself), the four buttons for a
+		// selected passage and the page, placed under them (browser/readerWebsiteView.ts). The address the user types
+		// needs no https:// - one is added when it is missing.
+		const websiteBtn = append(toolbar, $('button.reader-import-btn.reader-website-open', { type: 'button', title: 'Open a website in the left column' }));
+		const websiteIcon = append(websiteBtn, $('span'));
+		websiteIcon.className = ThemeIcon.asClassName(Codicon.globe);
+		append(websiteBtn, $('span.reader-import-label', undefined, 'Open website'));
+		websiteBtn.style.background = READER_THEME.buttonSecondaryBackground;
+		websiteBtn.style.color = READER_THEME.buttonSecondaryForeground;
+		this._register(addDisposableListener(websiteBtn, EventType.CLICK, () => { void this.showWebsite(); }));
 
 		// DEMOW-0147 (the autoplay fix): a press or a key on the card is a real user action on it, so the place the
 		// card stands at is remembered now: a jump of the page that follows (a save of the card, the Note child ticket
@@ -319,15 +354,9 @@ export class ReaderWidget extends Disposable {
 			// DEMOW-0159 (the chat understands the material): the chat of this card knows the file the document shows
 			// now and the pages around it, and can search or read the whole file with its reader_material tool. Only
 			// this ticket's own attachments/ folder is read: nothing outside the card goes into a question.
-			material: () => makeReaderMaterialProvider({
-				position: () => this.documentView.materialPosition(),
-				read: async name => (await options.fileService.readFile(URI.joinPath(options.ticketFolder, 'attachments', name))).value.buffer,
-				kindOf: readerKindForFileName,
-				pdf: openPdfDocument,
-				// DEMOW-0159 card 6 (A): a file in a protected location the user has not allowed sends no text with the
-				// question and its reader_material tool reads nothing of it (the one plain sentence is said instead)
-				isProtected: name => this.isFileProtected(name)
-			}),
+			// DEMOW-0159 card 8: while the left column shows a WEBSITE the material is that page (its title, its
+			// address and the text of the page), so a question about "this page" is answered from the page.
+			material: () => this.materialProvider(),
 			onContextMenu: (ctx, x, y) => this.onSelectionMenu(ctx, x, y)
 		});
 		this.tts = new ReaderTts({
@@ -373,6 +402,11 @@ export class ReaderWidget extends Disposable {
 			: undefined;
 		layoutObserver?.observe(this.element);
 		this._register(toDisposable(() => layoutObserver?.disconnect()));
+
+		// DEMOW-0159 card 8: the page follows the card. Another tab, a closed ticket or another ticket in the same place
+		// hides it (the page is NOT loaded again); the card coming back shows it where the user left it.
+		this._register(this.options.instantiationService.invokeFunction(accessor =>
+			accessor.get(IEditorService).onDidVisibleEditorsChange(() => this.websiteView?.refreshVisibility())));
 
 		// DEMOW-0142 (fix 2): a Read aloud saves the card value and the save re-draws the ticket page, whose
 		// scroll would jump to the bottom (the chat input). While the card is on the page and the page was drawn
@@ -474,6 +508,9 @@ export class ReaderWidget extends Disposable {
 		this.chatHostWidget.dispose();
 		this.notesView.dispose();
 		this.documentView.dispose();
+		// DEMOW-0159 card 8: the website of this card goes with it (its page is hidden, not thrown away: a card that
+		// comes back finds it where it was; the browser view itself is destroyed once no card wants it)
+		this.websiteView?.dispose();
 		this.tts.dispose();
 		super.dispose();
 	}
@@ -513,7 +550,9 @@ export class ReaderWidget extends Disposable {
 
 	/** Lists the readable files in the ticket's attachments/ and shows the saved one (or the first). `preferred` is the
 	 * file the card should show when it is called after a change (DEMOW-0159 item 1: after a remove the file that is
-	 * shown next is the one the card had before, and when that one is gone the first file that is left). */
+	 * shown next is the one the card had before, and when that one is gone the first file that is left).
+	 * DEMOW-0159 card 8: the websites this card opened stand in the SAME dropdown, after the files, named by the title
+	 * of their page with its address; picking one brings that page back in the left column. */
 	private async refreshFiles(preferred?: string): Promise<void> {
 		const dir = URI.joinPath(this.options.ticketFolder, 'attachments');
 		this.knownFiles = [];
@@ -529,25 +568,55 @@ export class ReaderWidget extends Disposable {
 		} catch (err) {
 			this.options.logService.warn(`[Reader] Could not list attachments: ${String(err)}`);
 		}
-		clearNode(this.fileSelect);
-		// DEMOW-0159 (item 1): the cross is only shown when the card HAS a file to remove.
-		if (this.knownFiles.length === 0) {
-			hide(this.removeFileBtn);
-			const option = append(this.fileSelect, $('option', undefined, 'No file yet - use Import')) as HTMLOptionElement;
-			option.value = '';
-			this.documentView.showEmpty('No document yet. Use Import to add a PDF, Markdown (.md) or text (.txt) file.');
+		const chosen = this.fillFileSelect(preferred);
+		if (!chosen) {
+			// nothing at all: the card goes back to its empty look
+			this.documentView.showEmpty('No document yet. Use Import to add a PDF, Markdown (.md) or text (.txt) file, or Open website to read a web page.');
+		} else if (chosen.startsWith(READER_WEBSITE_OPTION)) {
+			await this.showWebsite(chosen.slice(READER_WEBSITE_OPTION.length));
 		} else {
-			show(this.removeFileBtn);
-			for (const f of this.knownFiles) {
-				const option = append(this.fileSelect, $('option', undefined, f.name)) as HTMLOptionElement;
-				option.value = f.name;
-			}
-			const saved = this.value.fileName && this.knownFiles.some(f => f.name === this.value.fileName) ? this.value.fileName : this.knownFiles[0].name;
-			const shown = preferred && this.knownFiles.some(f => f.name === preferred) ? preferred : saved;
-			this.fileSelect.value = shown;
-			await this.openFile(shown);
+			await this.openFile(chosen);
 		}
 		void this.notesView.refresh();
+	}
+
+	/** DEMOW-0159 card 8: fills the File dropdown - the files of this ticket first (their names), then the websites
+	 *  this card opened (the title of the page with its address) - and returns the entry the card should show now: a
+	 *  file name, `website:<address>` or undefined when the card has neither (an empty look). The cross next to the
+	 *  dropdown is shown when there is something to remove at all. */
+	private fillFileSelect(preferred?: string): string | undefined {
+		clearNode(this.fileSelect);
+		const sites = this.value.websites ?? [];
+		if (!this.knownFiles.length && !sites.length) {
+			hide(this.removeFileBtn);
+			const option = append(this.fileSelect, $('option', undefined, 'No file yet - use Import or Open website')) as HTMLOptionElement;
+			option.value = '';
+			return undefined;
+		}
+		show(this.removeFileBtn);
+		for (const f of this.knownFiles) {
+			const option = append(this.fileSelect, $('option', undefined, f.name)) as HTMLOptionElement;
+			option.value = f.name;
+		}
+		for (const s of sites) {
+			const option = append(this.fileSelect, $('option', undefined, readerWebsiteLabel(s.title, s.url))) as HTMLOptionElement;
+			option.value = READER_WEBSITE_OPTION + s.url;
+		}
+		// what it shows: a website when the card shows one now (the address it saved, or the first one), otherwise a
+		// file - the preferred one, the saved one or the first. The dropdown stands on that entry: it shows what the
+		// left column shows now, not only its first option (a website was still listed on book.pdf before).
+		const saved = sites.find(s => s.url === this.value.websiteUrl);
+		if ((this.websiteShown || saved) && sites.length) {
+			const at = READER_WEBSITE_OPTION + (saved?.url ?? sites[0].url);
+			this.fileSelect.value = at;
+			return at;
+		}
+		if (!this.knownFiles.length) {
+			return undefined; // a website the card cannot open any more and no file: the empty look
+		}
+		const shown = preferred && this.knownFiles.some(f => f.name === preferred) ? preferred : (this.value.fileName && this.knownFiles.some(f => f.name === this.value.fileName) ? this.value.fileName : this.knownFiles[0].name);
+		this.fileSelect.value = shown;
+		return shown;
 	}
 
 	/** The Import button: system file dialog, copy into attachments/, open the chosen file. */
@@ -611,6 +680,12 @@ export class ReaderWidget extends Disposable {
 		if (!name) {
 			return; // the card has no file: nothing to remove
 		}
+		if (name.startsWith(READER_WEBSITE_OPTION)) {
+			// DEMOW-0159 card 8: the cross takes the website that is listed now out of this card's list. Nothing of the
+			// page is deleted (it lives on the web): only its name and its address leave the list.
+			this.removeWebsite(name.slice(READER_WEBSITE_OPTION.length));
+			return;
+		}
 		let confirmed = false;
 		try {
 			confirmed = await this.options.instantiationService.invokeFunction(async accessor => {
@@ -660,11 +735,180 @@ export class ReaderWidget extends Disposable {
 	private async openFile(name: string): Promise<void> {
 		const kind = readerKindForFileName(name);
 		const uri = URI.joinPath(this.options.ticketFolder, 'attachments', name);
-		this.updateValue({ fileName: name, kind, filePath: uri.toString() });
+		// DEMOW-0159 card 8: a file is shown in the left column instead of a website, so the saved website address is
+		// cleared: a re-open of the ticket comes back to this file, not to the page. The two things the left column can
+		// show are never on screen at once: the file comes up and the website (when the card built one) is hidden, its
+		// page hidden with it, not loaded again.
+		this.websiteShown = false;
+		this.applyWebsiteMode();
+		this.websiteView?.hide();
+		this.updateValue({ fileName: name, kind, filePath: uri.toString(), websiteUrl: undefined });
 		await this.documentView.open(uri, name, { page: this.value.page, zoom: this.value.zoom });
 		// DEMOW-0159 (the chat understands the material): the document shows the new file now, so the material chip of
 		// the card's chat names it (updateValue above ran before the file was open and still named the old one)
 		this.chatHostWidget.refreshMaterial();
+	}
+
+	/**
+	 * DEMOW-0159 card 8: the website part of this card, built the first time one is shown. The page itself is the
+	 * program's own browser (the platform browserView the Browser tab uses - not an iframe, no new dependency), placed
+	 * in the left column and following it: it moves when the ticket page is scrolled and it is re-sized when the two
+	 * columns change. A card that only reads files never builds it.
+	 */
+	private ensureWebsiteView(): ReaderWebsiteView | undefined {
+		if (this.websiteView) {
+			return this.websiteView;
+		}
+		try {
+			this.websiteView = new ReaderWebsiteView(this.leftPane, {
+				instantiationService: this.options.instantiationService,
+				logService: this.options.logService,
+				notificationService: this.options.notificationService,
+				cardId: this.cardId,
+				// the address the card saved (a re-open of the ticket comes back to the same page)
+				url: this.value.websiteUrl,
+				// a navigation (a link the user pressed opens in this same column): the address goes with the value, so a
+				// re-open shows the page the user ended on, and the dropdown lists it
+				onUrlChange: url => {
+					const sites = [...(this.value.websites ?? [])];
+					if (!sites.some(s => s.url === url)) {
+						sites.push({ url });
+					}
+					this.updateValue({ websiteUrl: url, websites: sites });
+					this.fillFileSelect();
+				},
+				// the title of the page names it in the dropdown and in the source line of a note
+				onTitleChange: title => this.onWebsiteTitle(title),
+				// one of the four buttons above the page
+				onAction: (action, text) => this.onWebsiteAction(action, text),
+				// another tab or a closed ticket: the page is hidden, not re-loaded
+				isShown: () => !this._store.isDisposed && this.isTicketPageShown(),
+				// Back when the page has no history of its own: the page the card was left on before a file was shown, or
+				// the first website of the card (a fresh page has no history, so Back must still bring a page back)
+				fallbackUrl: () => this.value.websiteUrl || (this.value.websites ?? [])[0]?.url || ''
+			});
+		} catch (err) {
+			// one plain sentence first, then the original error (the UI rules)
+			this.options.notificationService.error(`The website cannot be shown here. Original error: ${(err as Error | undefined)?.message || String(err)}`);
+			return undefined;
+		}
+		return this.websiteView;
+	}
+
+	/** DEMOW-0159 card 8 (item 1): the Open website button and the website entries of the File dropdown. The left
+	 *  column shows the website: its address box (with Back, Forward, Reload), the four buttons for a selected passage
+	 *  and the page under them. Without an address the box is empty and the user types one. */
+	private async showWebsite(url?: string): Promise<void> {
+		const view = this.ensureWebsiteView();
+		if (!view) {
+			return;
+		}
+		this.websiteShown = true;
+		this.applyWebsiteMode();
+		view.show();
+		const at = url ? readerWebsiteAddressOf(url).url : undefined;
+		const saved = at ?? (readerWebsiteAddressOf(this.value.websiteUrl).url);
+		if (saved) {
+			await view.open(saved);
+		} else if (!view.url) {
+			view.focusAddress(); // nothing to open yet: the address box is in front of the user
+		}
+	}
+
+	/** DEMOW-0159 card 8: only one of the two things the left column can show is on screen at a time - a file or a
+	 *  website (the other one stays where it was, so coming back needs no reload). */
+	private applyWebsiteMode(): void {
+		this.documentView.domNode.style.display = this.websiteShown ? 'none' : '';
+		if (this.websiteView) {
+			this.websiteView.domNode.style.display = this.websiteShown ? '' : 'none';
+		}
+	}
+
+	/** DEMOW-0159 card 8: the page named itself. The website of the card carries that title now: the dropdown lists it
+	 *  by it and the source line of a note says it with the address. */
+	private onWebsiteTitle(title: string): void {
+		const at = this.websiteView?.url ?? this.value.websiteUrl;
+		if (!at || !(title ?? '').trim()) {
+			return;
+		}
+		const sites = [...(this.value.websites ?? [])];
+		const entry = { url: at, title: title.trim() };
+		const index = sites.findIndex(s => s.url === at);
+		if (index >= 0) {
+			sites[index] = entry;
+		} else {
+			sites.push(entry);
+		}
+		this.updateValue({ websites: sites });
+		this.fillFileSelect();
+	}
+
+	/** DEMOW-0159 card 8 (item 3): the cross takes the website that is listed now out of this card's list. Nothing of
+	 *  the page is deleted; when it was the page shown now, the left column shows the next website or goes back to a
+	 *  file of this ticket (or to the empty look when the card has neither). */
+	private removeWebsite(url: string): void {
+		const sites = (this.value.websites ?? []).filter(s => s.url !== url);
+		this.updateValue({ websites: sites.length ? sites : undefined });
+		this.fillFileSelect();
+		if (this.websiteShown && this.websiteView && this.websiteView.url === url) {
+			const next = sites[0]?.url;
+			if (next) {
+				void this.showWebsite(next);
+			} else {
+				this.websiteShown = false;
+				this.updateValue({ websiteUrl: undefined });
+				this.applyWebsiteMode();
+				void this.refreshFiles();
+			}
+		}
+	}
+
+	/** DEMOW-0159 card 8: one of the four buttons above the page was pressed with the selected text. The same four
+	 *  actions and the same results as the PDF selection menu: the quote and the source line go into the chat of this
+	 *  card (Ask AI), a Note child ticket is made (Make note), the passage is read aloud (Read aloud) or a ticket of
+	 *  the card's type is built (Make ticket). Their source is the title of the page and its address. */
+	private onWebsiteAction(action: ReaderWebsiteAction, text: string): void {
+		const context: IReaderSelectionContext = { place: 'document', text, fileName: this.websiteSourceName() };
+		this.options.instantiationService.invokeFunction(accessor => {
+			accessor.get(IReaderContextMenuService).runAction?.(action, context, {
+				ticketFolder: this.options.ticketFolder,
+				fileService: this.options.fileService,
+				chatHost: this.chatHostWidget,
+				tts: this.tts,
+				refreshNotes: () => { void this.notesView.refresh(); },
+				latestChatAnswer: () => this.chatHostWidget.latestAnswer(),
+				makeTicketType: () => this.settings.makeTicketType
+			});
+		});
+	}
+
+	/** DEMOW-0159 card 8: the name a website passage carries as its source - the title of the page with its address. */
+	private websiteSourceName(): string {
+		const at = this.websiteView?.url ?? this.value.websiteUrl ?? '';
+		return readerWebsiteLabel(this.websiteView?.title, at) || at;
+	}
+
+	/** DEMOW-0159 card 8 (item 3): what the chat of this card knows about the material now - the text of the website in
+	 *  the left column while it shows one (its title, its address and the words of the page, as material only), the file
+	 *  it shows otherwise. */
+	private materialProvider(): IReaderMaterialProvider {
+		if (this.websiteShown && this.websiteView) {
+			const view = this.websiteView;
+			return makeWebsiteMaterialProvider({
+				title: () => view.title,
+				url: () => view.url,
+				text: () => view.pageText()
+			});
+		}
+		return makeReaderMaterialProvider({
+			position: () => this.documentView.materialPosition(),
+			read: async name => (await this.options.fileService.readFile(URI.joinPath(this.options.ticketFolder, 'attachments', name))).value.buffer,
+			kindOf: readerKindForFileName,
+			pdf: openPdfDocument,
+			// DEMOW-0159 card 6 (A): a file in a protected location the user has not allowed sends no text with the
+			// question and its reader_material tool reads nothing of it (the one plain sentence is said instead)
+			isProtected: name => this.isFileProtected(name)
+		});
 	}
 
 	/**
@@ -721,6 +965,17 @@ export class ReaderWidget extends Disposable {
 		const name = (source.fileName ?? '').trim();
 		if (!name) {
 			return; // the card has no source to go to
+		}
+		// DEMOW-0159 card 8: the note came from a WEBSITE (its source is the title of the page with its address). The
+		// left column shows that page again and scrolls to the passage; a page that changed and does not hold the
+		// passage any more stays at its top and one plain sentence says so.
+		const site = readerWebsiteUrlIn(name);
+		if (site) {
+			void (async () => {
+				await this.showWebsite(site);
+				await this.websiteView?.revealText(source.text ?? '');
+			})();
+			return;
 		}
 		const found = this.knownFiles.find(f => f.name === name)
 			?? this.knownFiles.find(f => f.name.toLowerCase() === name.toLowerCase());
@@ -856,6 +1111,9 @@ export class ReaderWidget extends Disposable {
 		this.leftPane.style.flex = `0 0 ${left}px`;
 		this.rightPane.style.flex = '1 1 0';
 		this.sash.layout();
+		// DEMOW-0159 card 8: the page of the left column follows its new width (a sash drag, the one-press wider /
+		// narrower, a window resize): the box it is placed over changed, so it is placed again
+		this.websiteView?.scheduleLayout();
 	}
 
 	/** DEMOW-0159 card 7: the x of the sash inside the two columns: the middle of the gap between them. */

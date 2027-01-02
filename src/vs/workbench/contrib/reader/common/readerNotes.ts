@@ -94,8 +94,10 @@ export function noteCardText(text: string): string {
 			continue;
 		}
 		const stripped = line.replace(/^\s*>+\s?/, '');
-		if (/^\(Source:.*\)\s*$/.test(stripped.trim())) {
-			continue; // the source line: the Source button's tooltip says it instead
+		// the source line: the Source button's tooltip says it instead. A line that STARTS with `(Source:` is that line,
+		// whatever it ends with (an address with brackets ends with `)` too)
+		if (/^\(Source:/i.test(stripped.trim())) {
+			continue;
 		}
 		out.push(stripped);
 		inCode.push(false);
@@ -549,7 +551,9 @@ export function pageMentionIn(text: string): number | undefined {
  * `From <file>, page N` (the line the design's description uses). `undefined` when the body names no source.
  */
 export function sourceNameIn(text: string): string | undefined {
-	const match = (text ?? '').match(/\(Source:\s*([^)]+)\)|From\s+([^\s,]+)\s*,\s*page\s+\d+/i);
+	// the name may hold brackets of its own (a website address like `http://x/Reader_(book)`): one level of nested
+	// `( )` is allowed, so the closing bracket of the name is not cut off at the first `)` it meets
+	const match = (text ?? '').match(/\(Source:\s*((?:[^()]|\([^()]*\))+)\)|From\s+([^\s,]+)\s*,\s*page\s+\d+/i);
 	if (!match) {
 		return undefined;
 	}

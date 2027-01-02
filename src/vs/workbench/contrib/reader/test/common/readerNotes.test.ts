@@ -220,6 +220,17 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(sourceNameIn('just my own words'), undefined);
 	});
 
+	test('sourceNameIn keeps the brackets of a website address', () => {
+		// the source line of a website note: the title with its address, the address ends with `)`
+		assert.strictEqual(
+			sourceNameIn('> A passage.\\n(Source: Reader Home - http://127.0.0.1:8080/wiki/Reader_(book))\\n'),
+			'Reader Home - http://127.0.0.1:8080/wiki/Reader_(book)',
+			'the closing bracket of the address is part of the source'
+		);
+		// a file source with a page keeps the old form: only the file name is read back
+		assert.strictEqual(sourceNameIn('(Source: b.md, page 1)'), 'b.md');
+	});
+
 	// DEMOW-0159 (Notes cards, items 6 and 7): what a card draws of the note body
 	test('noteCardText drops the > prefix and the standalone source line', () => {
 		const body = '> Plain line 40.\n> Plain line 41.\n\n(Source: c.txt)\n\n## My notes\n';
@@ -233,6 +244,13 @@ suite('UI-178 Reader notes from real ticket files', () => {
 		assert.strictEqual(noteCardText('My own words only'), 'My own words only');
 		assert.strictEqual(noteCardText('(Source: b.md)'), '', 'a body that is only the source line shows nothing');
 		assert.strictEqual(noteCardText(''), '');
+	});
+
+	test('noteCardText drops a source line whose address ends with a bracket', () => {
+		const body = '> A passage of the page.\n\n(Source: Reader Home - http://127.0.0.1:8080/wiki/Reader_(book))\n\n## My notes\n';
+		const shown = noteCardText(body);
+		assert.strictEqual(shown, 'A passage of the page.\n\n## My notes', 'the source line is out even when the address ends with `)`');
+		assert.ok(!/http/.test(shown), 'the address of the source line is not on the card');
 	});
 
 	test('noteCardText drops every level of a nested quote', () => {

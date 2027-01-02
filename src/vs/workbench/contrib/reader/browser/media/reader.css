@@ -575,8 +575,130 @@
 	background: var(--vscode-button-hoverBackground);
 }
 
+/* --- DEMOW-0159 card 8: a website in the left column. The page itself is the program's own browser, placed over
+ * .reader-website-page (a native view, so it covers exactly this box and nothing else of the card). Everything here is
+ * a theme colour, no hard-coded value: dark and light are both readable. The row above the page holds Back, Forward,
+ * Reload, the address box and the four buttons for a selected passage (they are grey while nothing is selected). */
+.reader-website {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	overflow: hidden;
+	background: var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+.reader-website-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+	flex-shrink: 0;
+	padding: 4px;
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.reader-website-nav {
+	background: transparent;
+	color: var(--vscode-editor-foreground);
+	border: 1px solid transparent;
+	border-radius: 4px;
+	padding: 2px 6px;
+	cursor: pointer;
+}
+
+.reader-website-nav:hover:not(:disabled) {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.reader-website-nav:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.reader-website-nav:disabled {
+	color: var(--vscode-disabledForeground);
+	cursor: default;
+}
+
+.reader-website-url {
+	flex: 1 1 160px;
+	min-width: 120px;
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+	border: 1px solid var(--vscode-input-border);
+	border-radius: 2px;
+	padding: 2px 6px;
+	font-family: inherit;
+	font-size: 11px;
+}
+
+.reader-website-url:focus {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.reader-website-actions {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex-wrap: wrap;
+}
+
+.reader-website-action {
+	background: var(--vscode-button-secondaryBackground);
+	color: var(--vscode-button-secondaryForeground);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: 4px;
+	padding: 2px 8px;
+	cursor: pointer;
+	font-family: inherit;
+	font-size: 11px;
+}
+
+.reader-website-action:hover:not(:disabled) {
+	background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.reader-website-action:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.reader-website-action:disabled {
+	color: var(--vscode-disabledForeground);
+	cursor: default;
+}
+
+/* one plain sentence (an address that is not a web address, a page that did not open, a passage that is gone) */
+.reader-website-message {
+	flex-shrink: 0;
+	padding: 4px 8px;
+	font-size: 11px;
+	color: var(--vscode-descriptionForeground);
+	border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+/* the box the page is placed over: it fills what the row and the sentence line leave of the column */
+.reader-website-page {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	border-radius: 6px;
+}
+
 /* --- document view: toolbar, page label, PDF pages --- */
+/* DEMOW-0159 card 8: the layout of the reading area lives here and not only in the inline styles the view writes, so a
+ * caller that shows or hides the box (the Reader card shows a file or a website in this column) cannot take the flex
+ * layout away: the box then fills the left column and the reading box inside it (`reader-doc-content`) keeps its own
+ * height and scrolls there. */
 .reader-document-view {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 auto;
+	min-height: 0;
+	min-width: 0;
+	overflow: hidden;
 	background: var(--vscode-editor-background);
 	color: var(--vscode-editor-foreground);
 }
