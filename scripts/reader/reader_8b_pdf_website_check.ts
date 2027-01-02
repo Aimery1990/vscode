@@ -13,6 +13,9 @@
 //   align150       - the same at about 150% (one Zoom in click and a wider column): the same measurements.
 //   clicks         - one click on the page selects nothing, a double click selects one word, a triple click selects the
 //                    whole line.
+//   blankPress     - a press that starts in the BLANK beside a short line (right of its last word, on the line band and
+//                    on the page): the selection ends up inside that same line, never on another line or on the whole
+//                    page. The facts also hold the point, the line and the word the app's own rule picks there.
 //   drag           - a slow drag from the middle of one line down to the next paragraph (over the line gaps, the line
 //                    ends and the blank between paragraphs) and back: the selection grows while the pointer goes down and
 //                    shrinks again on the way back, and it never jumps to another paragraph.
@@ -22,6 +25,8 @@
 //                    not loaded again, and its layout width does not change (no re-flow).
 //   noteSource     - a passage that runs over a link and a bold run is made into a note, the page goes to another one,
 //                    the Source button of the note brings it back at that passage; no "The page changed".
+//   noteSourceChanged - the page of that note really loses the passage: the Source button brings the page back and one
+//                    plain sentence says the passage is not on it any more (the sentence survives the load of the page).
 //   badAddress     - an address that does not open: one plain sentence and the original error in the card, and no
 //                    notification in the corner.
 //   keepPdf        - what worked before still works: the PDF goes to the next page, a Zoom in click makes the page
@@ -70,12 +75,17 @@ const WS = makeSyntheticWorkspace(src, 'Reader PDF and Website', CODE, 'Reader P
 /** The little web site of this run: a page with a passage that runs over a link and a bold run, a long body so the
  *  page scrolls, and a second page. Every request is counted, so a step can tell a reload from a page still open. */
 const longText = (name, lines) => Array.from({ length: lines }, (_, i) => `${name} paragraph ${i + 1}. The reader keeps its place while the ticket is scrolled and the page stays where it was. `.repeat(3)).join('\n\n');
-const pageHtml = (title, mixed, linkHref, linkLabel) => `<!doctype html>
+const pageHtml = (title, mixed, linkHref, linkLabel) => {
+	// the passage a note is made from stands in the MIDDLE of the page: the Source button of that note then has to
+	// scroll the page to it (a page that only holds it at its top would look right without any scrolling)
+	const paragraphs = longText(title, 14).split('\n\n')
+		.map((p, i) => (mixed && i === 6 ? '<p id="mixed">Find the <a id="mixedlink" href="/two">linked words</a> and the <strong>bold words</strong> in one passage.</p>\n' : '') + `<p>${p}</p>`)
+		.join('\n');
+	return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>
 <body>
 <h1>${title}</h1>
-${mixed ? '<p id="mixed">Find the <a id="mixedlink" href="/two">linked words</a> and the <strong>bold words</strong> in one passage.</p>' : ''}
-${longText(title, 14).split('\n\n').map(p => `<p>${p}</p>`).join('\n')}
+${paragraphs}
 <p><a id="next" href="${linkHref}">${linkLabel}</a></p>
 <script>
 window.__scrollTo = y => window.scrollTo(0, y);
@@ -103,14 +113,16 @@ window.__passageInView = needle => {
 window.__layoutInfo = () => ({ innerWidth: window.innerWidth, innerHeight: window.innerHeight, scrollY: Math.round(window.scrollY), scrollWidth: document.body.scrollWidth });
 </script>
 </body></html>`;
+};
 
-const site = { requests: [], hits: p => site.requests.filter(r => r.startsWith(p)) };
+const site = { requests: [], changed: false, hits: p => site.requests.filter(r => r.startsWith(p)) };
 const siteServer = http.createServer((req, res) => {
 	const at = (req.url || '/').split('?')[0];
 	site.requests.push(at);
 	if (at === '/' || at === '/index.html') {
 		res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-		res.end(pageHtml('8B Home - Page One', true, '/two', 'Go to page two'));
+		// `site.changed` makes this page lose the passage a note was made from: the page really changed then
+		res.end(pageHtml('8B Home - Page One', !site.changed, '/two', 'Go to page two'));
 		return;
 	}
 	if (at === '/two') {
@@ -554,6 +566,144 @@ try {
 		return { right, single, double, triple, expectWord: spot.text, expectLine: expectLine.slice(0, 120) };
 	});
 
+/** The points a blank-press is measured at: the shortest line of page 1 (the line with the most blank beside it), the
+ *  blank to the right of its last word, the middle of one of its words and the left end of the line; `picks` holds the
+ *  line and the word the app's own rule picks at each of these points. */
+const measureBlankPlan = () => page.evaluate(() => {
+	// the page is drawn again after a size or column change: the plan waits (in the page, so no round trip of the check
+	// can slip a draw in) until the canvas of page 1 has the width of its host and holds again, so the points are the
+	// points of the page that stands there and not of a page that is still being drawn
+	const cardNow = [...document.querySelectorAll('.reader-primitive-card')].find(c => c.querySelector('.reader-pdf-page'));
+	const hostNow = cardNow?.querySelector('.reader-pdf-page');
+	const canvasNow = hostNow?.querySelector('canvas.reader-pdf-canvas');
+	if (hostNow && canvasNow) {
+		const width = Math.round(hostNow.getBoundingClientRect().width);
+		const drawn = Math.round(canvasNow.getBoundingClientRect().width);
+		if (drawn > 0 && Math.abs(drawn - width) > 2) { return null; } // still being drawn: no plan now
+	}
+	const cards = [...document.querySelectorAll('.reader-primitive-card')];
+	const card = cards.find(c => c.querySelector('.reader-pdf-page')) ?? cards.find(c => (c.querySelector('.section-title')?.textContent ?? '').includes('Reader'));
+	const page1 = card?.querySelector('.reader-pdf-page[data-page="1"]');
+	const host = page1 ?? card?.querySelector('.reader-pdf-pages');
+	const layers = host ? [...host.children].filter(c => c instanceof HTMLElement && c.classList.contains('reader-pdf-textlayer')) : [];
+	const bands = layers.flatMap(l => [...l.children].filter(c => c instanceof HTMLElement && c.classList.contains('reader-textlayer-line')));
+	// what the app does with a point: the line that holds it (or the closest one), the closest word inside it
+	const pickAt = (x, y) => {
+		let line, lineDy = Number.POSITIVE_INFINITY;
+		for (const b of bands) {
+			const r = b.getBoundingClientRect();
+			const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+			if (dy > Math.max(r.height, 8)) { continue; }
+			if (dy < lineDy) { lineDy = dy; line = b; }
+		}
+		if (!line) { return null; }
+		let word, dxBest = Number.POSITIVE_INFINITY;
+		for (const w of [...line.children].filter(c => c instanceof HTMLElement && c.classList.contains('reader-textlayer-item'))) {
+			const r = w.getBoundingClientRect();
+			const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+			if (dx < dxBest) { dxBest = dx; word = w; }
+		}
+		const lr = line.getBoundingClientRect();
+		return { line: Number(line.dataset.lineIndex), lineText: (line.textContent ?? '').replace(/\s+/g, ' ').trim(), word: (word?.textContent ?? '').replace(/\s+/g, ' ').trim(), dx: Math.round(dxBest), band: { x: Math.round(lr.x), y: Math.round(lr.y), width: Math.round(lr.width), height: Math.round(lr.height) } };
+	};
+	// the shortest line of this page (the one with the most blank beside it)
+	let shortest, shortestLen = Number.POSITIVE_INFINITY;
+	for (const b of bands) {
+		const text = (b.textContent ?? '').replace(/\s+/g, ' ').trim();
+		if (!text) { continue; }
+		if (text.length < shortestLen) { shortestLen = text.length; shortest = b; }
+	}
+	if (!shortest) { return null; }
+	shortest.scrollIntoView({ block: 'nearest' });
+	const br = shortest.getBoundingClientRect();
+	const layer = shortest.closest('.reader-pdf-textlayer');
+	const lr = layer?.getBoundingClientRect();
+	const words = [...shortest.children].filter(c => c instanceof HTMLElement && c.classList.contains('reader-textlayer-item') && (c.textContent ?? '').trim().length > 0);
+	const mid = words[Math.floor(words.length / 2)] ?? shortest;
+	const mr = mid.getBoundingClientRect();
+	const blankX = Math.round((lr ? lr.right : br.right) - 30);
+	const y = Math.round(br.top + br.height / 2);
+	return {
+		shortLine: Number(shortest.dataset.lineIndex), shortText: (shortest.textContent ?? '').replace(/\s+/g, ' ').trim(),
+		band: { x: Math.round(br.x), y: Math.round(br.y), width: Math.round(br.width), height: Math.round(br.height) },
+		blank: { x: blankX, y }, wordPoint: { x: Math.round(mr.left + mr.width / 2), y: Math.round(mr.top + mr.height / 2) },
+		picks: { blank: pickAt(blankX, y), word: pickAt(Math.round(mr.left + mr.width / 2), Math.round(mr.top + mr.height / 2)), page: pickAt(Math.round((lr ? lr.left : br.left) + 20), Math.round(br.top + br.height / 2)) },
+		layers: layers.length, bands: bands.length
+	};
+});
+
+	// --- 2b: a press that starts in the blank beside a line -----------------------------------------------------------------
+	// The shortest line of page one is the one pressed: once in the blank to the RIGHT of its last word (on the line band
+	// and on the page itself), once on one of its words. Both presses are dragged a little and the selection is read at
+	// every stop: it must stay INSIDE that line. The facts also hold the point, the line and the word the app's own rule
+	// picks at each point, so a wrong pick can be read back after the run.
+	await rec('blankPress', async () => {
+		const inside = (t, plan) => { const sq = squash(t); const line = squash(plan.shortText); return sq.length > 0 && (line.includes(sq) || sq.includes(line)); };
+		/** One press of the step: the plan is taken, the press in the blank is made and dragged over the words of its own
+		 *  line, then a press on one of its words is dragged to the right. Returns what was seen and the plan. */
+		const once = async () => {
+			// the page is drawn again after a size or column change: the plan is taken only when a page is really drawn
+			// (canvas, text layer and host of the same width), so the points are the points of the page that stands there
+			await waitStablePdfWidth();
+			await sleep(400);
+			let plan = null;
+			for (let i = 0; i < 6 && !plan; i++) { // a page that is still being drawn gives no plan: wait and take it again
+				plan = await measureBlankPlan();
+				if (!plan) { await sleep(700); }
+			}
+			if (!plan) { return null; }
+			// the word point must be on the line it is planned for (a point that is not on that line would press on
+			// another line); a point that is not on the line is put at the middle of it and the facts say so
+			const onLine = Math.abs(plan.wordPoint.y - (plan.band.y + plan.band.height / 2)) <= Math.max(plan.band.height, 8)
+				&& plan.wordPoint.x >= plan.band.x && plan.wordPoint.x <= plan.band.x + plan.band.width;
+			const wordPoint = onLine ? plan.wordPoint : { x: Math.round(plan.band.x + plan.band.width / 2), y: Math.round(plan.band.y + plan.band.height / 2) };
+			// 1) the press in the blank right of the line, dragged back over the words of its own line
+			await clearSelection();
+			await page.mouse.move(plan.blank.x, plan.blank.y);
+			await page.mouse.down();
+			await sleep(200);
+			const pressed = await selectionText();
+			await page.mouse.move(plan.blank.x - 70, plan.blank.y + 2);
+			await sleep(250);
+			const dragged = await selectionText();
+			const collapsed = await page.evaluate(() => !!window.getSelection()?.isCollapsed);
+			// the drag goes on to the left end of the line: the selection reaches the first word of that line and no further
+			await page.mouse.move(plan.band.x + 20, plan.band.y + Math.round(plan.band.height / 2));
+			await sleep(250);
+			const draggedToLine = await selectionText();
+			await page.mouse.up();
+			await sleep(300);
+			const afterUp = await selectionText();
+			// 2) the same line, a press on one of its words dragged to the right
+			await clearSelection();
+			await page.mouse.move(wordPoint.x, wordPoint.y);
+			await page.mouse.down();
+			await page.mouse.move(wordPoint.x + 80, wordPoint.y + 2);
+			await sleep(250);
+			const wordDrag = await selectionText();
+			await page.mouse.up();
+			await sleep(300);
+			return { plan: { ...plan, wordPoint }, pointOnLine: onLine, pressed, dragged, collapsed, draggedToLine, afterUp, wordDrag };
+		};
+		// the page may be drawn again after the plan was taken (a PDF page is drawn again after a sash drag or a size
+		// change): a press whose selection is not inside the line it was pressed on is tried again, twice at most
+		let seen = null;
+		for (let i = 0; i < 3; i++) {
+			const shot = await once();
+			if (!shot) { return { right: false, error: 'no line band of page 1' }; }
+			seen = shot;
+			const ok = inside(shot.dragged, shot.plan) && inside(shot.draggedToLine, shot.plan) && inside(shot.wordDrag, shot.plan)
+				&& !shot.collapsed && shot.plan.picks.blank?.line === shot.plan.shortLine;
+			if (ok) { break; }
+			await sleep(800); // the page stands still now; the press is tried again at the points of a new plan
+		}
+		await h.shot('8b-4d-blank-press');
+		await h.shot('8b-4e-blank-line-word');
+		const right = inside(seen.dragged, seen.plan) && inside(seen.draggedToLine, seen.plan) && inside(seen.wordDrag, seen.plan)
+			&& !seen.collapsed && seen.plan.picks.blank?.line === seen.plan.shortLine;
+		return { right, ...seen };
+	});
+
 	// --- 3: a slow drag down through the lines and back ----------------------------------------------------------------
 	await rec('drag', async () => {
 		const looked = await page.evaluate(() => {
@@ -715,6 +865,29 @@ try {
 			&& !!passage && passage.found && passage.top >= -10 && passage.bottom <= passage.height + 10
 			&& !/page changed/i.test(back.message ?? '');
 		return { right, selected: String(selected ?? '').slice(0, 120), notesBefore, notes, onTwo: { url: onTwo.url }, back: { url: back.url, message: back.message, messageShown: back.messageShown }, passage, pagePicture };
+	});
+
+	// --- 5b: the page of a note really changed and does not hold its passage any more -----------------------------------
+	// The site answers page one WITHOUT the passage from now on, the card goes to another page, and the Source button of
+	// the note loads page one again: the passage is not there, so one plain sentence says so (and the card is back on
+	// that page). Without this the sentence would never be seen: the end of a load used to take it away again.
+	await rec('noteSourceChanged', async () => {
+		site.changed = true;
+		const box = page.locator('.reader-primitive-card .reader-website-url:visible').first();
+		if (!(await box.count())) { return { right: false, error: 'no address box in the card' }; }
+		await box.click({ timeout: 8000 }); await box.fill(`http://127.0.0.1:${SITE_PORT}/two`); await box.press('Enter');
+		await sleep(5000);
+		const onTwo = await cardLook();
+		const sourceBtn = page.locator('.reader-primitive-card .reader-note-card-source[title*="127.0.0.1"]:visible').first();
+		if (!(await sourceBtn.count())) { return { right: false, error: 'no Source button of the website note', onTwo }; }
+		await sourceBtn.click({ timeout: 8000 }); await sleep(8000);
+		const look = await cardLook();
+		await h.shot('8b-7e-page-changed');
+		const passage = cdp?.available ? await cdp.eval(`window.__passageInView('one passage')`) : null;
+		const right = look.websiteVisible && /127\.0\.0\.1/.test(look.url ?? '') && !/\/two/.test(look.url ?? '')
+			&& /page changed/i.test(look.message ?? '') && look.messageShown
+			&& (!passage || !passage.found);
+		return { right, onTwo: { url: onTwo.url }, look: { websiteVisible: look.websiteVisible, url: look.url, message: look.message, messageShown: look.messageShown }, passage };
 	});
 
 	/** The note cards of the Reader card (their text and the title of their Source button). */

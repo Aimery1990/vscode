@@ -143,6 +143,13 @@ export class ReaderWebsiteView extends Disposable {
 	/** DEMOW-0159 card 8b: true while the page is hidden because no part of its box is visible (the card is scrolled
 	 *  far past the website); doLayout shows it again when the box comes back. */
 	private pageLayoutHidden = false;
+	/** DEMOW-0159 card 8b: true while the page of this card is still loading. The Source button of a note waits for it
+	 *  before it looks for the passage, so the passage is looked for on the page that is loaded and not on the one that
+	 *  is still there. */
+	private pageLoading = false;
+	/** DEMOW-0159 card 8b: the sentence about the passage of a note that is not on the page any more, kept while the page
+	 *  of this card loads: the end of a load must not take it away again (open() and revealText() clear it). */
+	private revealMessage: string | undefined;
 	private selectionBusy = false;
 
 	constructor(parent: HTMLElement, private readonly options: IReaderWebsiteViewOptions) {
@@ -287,6 +294,7 @@ export class ReaderWebsiteView extends Disposable {
 		}
 		this.urlInput.value = at.url;
 		this.showMessage('');
+		this.revealMessage = undefined;
 		this.firstUrl ||= at.url;
 		try {
 			await this.ensureView(at.url);
@@ -340,6 +348,14 @@ export class ReaderWebsiteView extends Disposable {
 			await new Promise(resolve => setTimeout(resolve, 100));
 		}
 		return false;
+	}
+
+	/** DEMOW-0159 card 8b: waits until the page of this card is done loading (at most a few seconds), so a passage is
+	 *  looked for on the page that is shown and not on the page that is still there while it loads. */
+	private async waitPageLoaded(tries = 60): Promise<void> {
+		for (let i = 0; i < tries && this.pageLoading; i++) {
+			await new Promise(resolve => setTimeout(resolve, 100));
+		}
 	}
 
 	/** Goes forward in the history of this page. */
@@ -418,6 +434,10 @@ export class ReaderWebsiteView extends Disposable {
 		if (!text) {
 			return true; // nothing to look for: the page stays where it is
 		}
+		this.revealMessage = undefined;
+		// the Source button of a note opens the address of its page first: the page of this card may still be loading, so
+		// the passage is looked for on the page that is loaded and not on the one that is still there
+		await this.waitPageLoaded();
 		try {
 			const found = await withTimeout(
 				this.playwrightService.invokeFunctionRaw<string>(`reader-${this.viewKey}`, this.viewKey,
@@ -456,9 +476,13 @@ export class ReaderWebsiteView extends Disposable {
 				READER_PAGE_TEXT_TIMEOUT_MS
 			);
 			if (found === 'missing') {
-				this.showMessage('The page changed, so the passage of this note is not on it any more. The page is at its top now.');
+				// the page really changed: one plain sentence, kept until the next address is opened or another passage is
+				// looked for (the end of the load of this page must not take it away)
+				this.revealMessage = 'The page changed, so the passage of this note is not on it any more. The page is at its top now.';
+				this.showMessage(this.revealMessage);
 				return false;
 			}
+			this.revealMessage = undefined;
 			this.showMessage('');
 			this.scheduleLayout();
 			return true;
@@ -561,10 +585,12 @@ export class ReaderWebsiteView extends Disposable {
 			}
 		}));
 		this.pageStore.add(this.browserViewService.onDynamicDidChangeLoadingState(id)(event => {
+			this.pageLoading = event.loading;
 			if (event.error) {
 				// one plain sentence first, then the original error (the UI rules)
 				this.showMessage(`The page did not open. ${event.error.errorCode}: ${event.error.errorDescription}`);
-			} else {
+			} else if (this.revealMessage === undefined) {
+				// the sentence about the passage of a note stays while the page of that note loads (DEMOW-0159 card 8b)
 				this.showMessage('');
 			}
 			this.scheduleLayout();
