@@ -65,6 +65,27 @@ export interface IReaderCardValue {
 	 * default {@link READER_DEFAULT_SPLIT}.
 	 */
 	readonly splitFraction?: number;
+	/**
+	 * DEMOW-0159 card 8: the websites this card opened, oldest first. They stand in the File dropdown next to the
+	 * files (their name is the title of the page, the address behind it) and are stored with the card value, so a
+	 * re-open of the ticket shows the last website again. A website is only a name and an address: no page content is
+	 * stored here. Unset: the card has no website.
+	 */
+	readonly websites?: readonly IReaderWebsiteEntry[];
+	/**
+	 * DEMOW-0159 card 8: the address of the website the left column shows now (the last one the user picked or opened);
+	 * it is one of {@link websites}. Unset: the card shows a file (or nothing).
+	 */
+	readonly websiteUrl?: string;
+}
+
+/**
+ * DEMOW-0159 card 8: one website of a Reader card: the address it was opened at and the title of the page as the
+ * page named itself (absent while the page has no title or before it loaded). Pure data.
+ */
+export interface IReaderWebsiteEntry {
+	readonly url: string;
+	readonly title?: string;
 }
 
 /** DEMOW-0159 card 7: the share of the left column a card starts with when it has none saved (the design's 58 / 42). */
@@ -83,6 +104,88 @@ export const READER_COLUMN_GAP = 10;
 export function readerSplitOf(raw: unknown): number | undefined {
 	const n = typeof raw === 'string' ? Number(raw) : raw;
 	return typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1 ? n : undefined;
+}
+
+/** DEMOW-0159 card 8: the only two schemes a Reader website may have. */
+export const READER_WEBSITE_SCHEMES = ['http:', 'https:'];
+
+/**
+ * DEMOW-0159 card 8 (item 1 and the security rule): the address of what the user typed in the website box, or one
+ * plain sentence when it is not a web address. `en.wikipedia.org` needs no scheme (it gets `https://`), a scheme of
+ * its own is kept as written, and anything else - `ftp:`, `file:`, `javascript:`, a word with no website name - gets
+ * the sentence. No address is invented: the result carries `url` only when the address can be opened.
+ */
+export function readerWebsiteAddressOf(raw: string | undefined): { url?: string; message?: string } {
+	const text = (raw ?? '').trim();
+	if (!text) {
+		return {}; // nothing typed yet: no address and no complaint
+	}
+	// `host:port` (localhost:8080, 127.0.0.1:3000/page) is an address without a scheme, not a scheme of its own: the
+	// part before the colon is a host name and digits follow it
+	const hostPort = /^[^\s:/?#]+\s*:\s*\d+(?:[/?#]\S*)?$/.test(text);
+	const whole = hostPort || !/^[a-z][a-z0-9+.-]*:/i.test(text) ? `${readerDefaultSchemeOf(text)}${text}` : text;
+	const at = whole.indexOf(':');
+	const scheme = at > 0 ? whole.slice(0, at + 1).toLowerCase() : '';
+	if (!READER_WEBSITE_SCHEMES.includes(scheme)) {
+		return { message: `Only http and https addresses can be opened here. "${text}" is not one.` };
+	}
+	if (!/^https?:\/\/[^\s/?#]+/i.test(whole)) {
+		return { message: `Only http and https addresses can be opened here. "${text}" has no website name in it.` };
+	}
+	// the name of the site (the part before the first `/`, `?` or `#`) must be a host: no blanks, letters, digits and a
+	// few safe marks, an optional port - a phrase or a sentence with blanks is not a website name
+	const authority = whole.replace(/^https?:\/\//i, '').split(/[/?#]/)[0];
+	if (/\s/.test(authority) || !/^[A-Za-z0-9._~%-]+(:\d+)?$/.test(authority)) {
+		return { message: `Only http and https addresses can be opened here. "${text}" has no website name in it.` };
+	}
+	return { url: readerWebsiteCanonical(whole) };
+}
+
+/**
+ * DEMOW-0159 card 8: the scheme an address without one gets. A local site (localhost, 127.0.0.1, [::1], a private
+ * address, a `.local` name) is served over plain http - a development site of the user - while any other site name gets
+ * `https://`. Only used when what was typed has no scheme of its own.
+ */
+function readerDefaultSchemeOf(text: string): string {
+	const host = text.split(/[/?#]/)[0].replace(/:\d+$/, '').toLowerCase();
+	const local = host === 'localhost' || host === '[::1]' || host === '::1' || /^127\./.test(host)
+		|| /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.endsWith('.local');
+	return local ? 'http://' : 'https://';
+}
+
+/**
+ * DEMOW-0159 card 8: the address in one shape, so the same page is never listed twice: the address as written with the
+ * trailing slashes of its end taken off (`http://127.0.0.1:8080/` and `http://127.0.0.1:8080` are the same page). Only
+ * a whole http / https address is changed; anything else comes back as it was.
+ */
+export function readerWebsiteCanonical(url: string | undefined): string {
+	const text = (url ?? '').trim();
+	const cut = text.replace(/\/+$/, '');
+	return /^https?:\/\/\S/.test(cut) ? cut : text;
+}
+
+/**
+ * DEMOW-0159 card 8 (item 2): the name a website stands under in the File dropdown and in the source line of a note:
+ * the title of the page with its address behind it (`Reader Home — http://127.0.0.1:8080/index.html`); the address
+ * alone while the page has no title yet.
+ */
+export function readerWebsiteLabel(title: string | undefined, url: string | undefined): string {
+	const at = (title ?? '').trim();
+	const where = (url ?? '').trim();
+	if (at && where) {
+		return `${at} — ${where}`;
+	}
+	return at || where;
+}
+
+/**
+ * DEMOW-0159 card 8: the web address inside the name of a website (the label `Title — https://...` that a note carries
+ * as its source, or the address alone), when it has one. `undefined` for a plain file name, so a caller can tell a
+ * website source from a file source. Pure text, no DOM.
+ */
+export function readerWebsiteUrlIn(label: string | undefined): string | undefined {
+	const match = (label ?? '').match(/https?:\/\/[^\s—()]+/i);
+	return match ? match[0] : undefined;
 }
 
 /**
@@ -306,6 +409,11 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 	// DEMOW-0159 card 7: the share of the left column the user dragged the sash to (a card without one has none saved
 	// and the card uses the default; the key stays out of the result so a round-trip of such a value stays deep-equal)
 	const splitFraction = readerSplitOf(source['splitFraction']);
+	// DEMOW-0159 card 8: the websites of this card and the one the left column shows now. A website without an address
+	// is left out (it could never be opened); a websiteUrl that is not one of them is kept only when it is an http or
+	// https address, so a hand-written value never breaks the card.
+	const websites = parseReaderWebsites(source['websites']);
+	const websiteUrl = readerWebsiteAddressOf(typeof source['websiteUrl'] === 'string' ? source['websiteUrl'] : undefined).url;
 	const value: IReaderCardValue = {
 		filePath: typeof source['filePath'] === 'string' ? source['filePath'] : undefined,
 		fileName: typeof source['fileName'] === 'string' ? source['fileName'] : undefined,
@@ -315,8 +423,34 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 		audioClips: parseAudioClips(source['audioClips']),
 		...(autoplayClip ? { autoplayClip } : {}),
 		...(splitFraction === undefined ? {} : { splitFraction }),
+		...(websites ? { websites } : {}),
+		...(websiteUrl ? { websiteUrl } : {}),
 	};
 	return value;
+}
+
+/**
+ * DEMOW-0159 card 8: the websites a card value holds: only entries with an http or https address, oldest first, each
+ * with its title when it has one. `undefined` when there are none, so a value without a website round-trips deep-equal.
+ */
+function parseReaderWebsites(raw: unknown): readonly IReaderWebsiteEntry[] | undefined {
+	if (!Array.isArray(raw)) {
+		return undefined;
+	}
+	const out: IReaderWebsiteEntry[] = [];
+	for (const item of raw) {
+		if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+			continue;
+		}
+		const entry = item as Record<string, unknown>;
+		const url = readerWebsiteAddressOf(typeof entry['url'] === 'string' ? entry['url'] : undefined).url;
+		if (!url) {
+			continue; // no usable address: not a website the card could have opened
+		}
+		const title = typeof entry['title'] === 'string' ? entry['title'].trim() : '';
+		out.push(title ? { url, title } : { url });
+	}
+	return out.length ? out : undefined;
 }
 
 /** The card value as it is written back to the ticket: JSON text without the empty keys. */
@@ -342,6 +476,20 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 	// value (a card without one writes no such key, as before)
 	if (readerSplitOf(source.splitFraction) !== undefined) {
 		result['splitFraction'] = source.splitFraction;
+	}
+	// DEMOW-0159 card 8: the websites of this card and the one shown now, so a re-open of the ticket goes back to the
+	// same website (a card without any writes no such key, as before)
+	const sites = (source.websites ?? []).filter(site => readerWebsiteAddressOf(site?.url)?.url);
+	if (sites.length) {
+		result['websites'] = sites.map(site => {
+			const url = readerWebsiteAddressOf(site.url).url ?? site.url;
+			const title = (site.title ?? '').trim();
+			return title ? { url, title } : { url };
+		});
+	}
+	const shown = readerWebsiteAddressOf(source.websiteUrl)?.url;
+	if (shown) {
+		result['websiteUrl'] = shown;
 	}
 	if (source.audioClips?.length) {
 		result['audioClips'] = source.audioClips.map(clip => ({

@@ -26,6 +26,8 @@ import { IReaderSelectionContext } from './readerDocumentView.js';
 import { ReaderChatHost } from './readerChatHost.js';
 import { ReaderTts } from './readerTts.js';
 import { IReaderContextMenuService } from './readerWidget.js';
+// DEMOW-0159 card 8: the four actions of a website selection (a type only, so this file stays free of the browser layer)
+import type { ReaderWebsiteAction } from './readerWebsiteView.js';
 
 /**
  * UI-178 Reader: the right-click menu of a text selection (document, note detail or chat):
@@ -110,6 +112,30 @@ export class ReaderContextMenu implements IReaderContextMenuService {
 			// the menu is over: dispose its actions so none is left behind (DEMOW-0134)
 			onHide: () => menuStore.dispose()
 		});
+	}
+
+	/**
+	 * DEMOW-0159 card 8: one of the four actions of a selection WITHOUT a menu - the buttons above a website in the left
+	 * column of a card. Every one runs the very action its menu item runs, with the same result: the quote and the
+	 * source line into the chat of the card (Ask AI), a Note child ticket (Make note), the passage read aloud (Read
+	 * aloud), a ticket of the card's type (Make ticket).
+	 */
+	runAction(action: ReaderWebsiteAction, context: IReaderSelectionContext, host: IReaderMenuHost): void {
+		const text = context.text;
+		switch (action) {
+			case 'ask':
+				host.chatHost.askAi(buildAskAiPrompt(text, context.fileName, context.page));
+				break;
+			case 'note':
+				void this.makeNote(context, host.ticketFolder, text, host);
+				break;
+			case 'read':
+				void host.tts.readAloud(text, context.fileName, context.page);
+				break;
+			case 'ticket':
+				void this.makeTicket(context, host.ticketFolder, text, host.makeTicketType?.());
+				break;
+		}
 	}
 
 	/**

@@ -158,8 +158,8 @@ export interface IWebElementFacts {
 const CODE_KIND = '(?:an?|the|my|your|new|another|me|us|you|verification|security|log-?in|sign-?in|one-?time|access|confirmation|authentication|e-?mail|sms|text|\\d-digit)';
 const CODE_TO = '(?:(?:to|via|by|on|in)\\s+(?:(?:my|your|an?|the)\\s+)?(?:e-?mail|phone|mobile|sms|text|text message|whatsapp)(?:\\s+(?:address|number))?|to\\s+(?=\\S*[*\u2022])\\S+|again|now|instead)';
 const OWN_CODE = [new RegExp(`^(?:(?:re-?)?send|e-?mail|text|sms|get|request|call)\\s+(?:${CODE_KIND}\\s+)*(?:code|passcode|otp)(?:\\s+${CODE_TO})*(?:\\s*\\(?\\d+\\s*s?\\)?)?$`, 'i'),
-// allow-any-unicode-next-line
-/^(?:重新|再次)?(?:发送|發送|获取|獲取|取得)(?:短信|簡訊|邮箱|邮件|郵件|手机|登录|登入)?(?:验证码|驗證碼|校验码|动态码)$/];
+	// allow-any-unicode-next-line
+	/^(?:重新|再次)?(?:发送|發送|获取|獲取|取得)(?:短信|簡訊|邮箱|邮件|郵件|手机|登录|登入)?(?:验证码|驗證碼|校验码|动态码)$/];
 
 export function sendsOwnCode(f: IWebElementFacts): boolean {
 	const names = f.names.map(n => n.replace(/\s+/g, ' ').trim()).filter(n => !!n);
@@ -168,8 +168,8 @@ export function sendsOwnCode(f: IWebElementFacts): boolean {
 
 /** CI-354: "Sign in", "Log in with a code", "Verify": signing in costs nothing and changes nothing (creating an account does). The whole name must say that. */
 const SIGN_IN = [/^(?:sign|log)[- ]?(?:in|on|out|off)(?:\s+(?:now|again|here|securely|with\s+.*|using\s+.*|to\s+(?:my|your|the)\s+account))?$/i, /^(?:verify|confirm|submit|enter|check)(?:\s+(?:(?:the|my|your)\s+)?(?:\d-digit\s+)?(?:verification\s+|security\s+|one-?time\s+|log-?in\s+|sign-?in\s+)?(?:code|otp|passcode))$/i, /^(?:verify|(?:verify|continue|confirm)\s+(?:and|&)\s+(?:sign|log)[- ]?in)$/i, /^continue with (?:google|apple|microsoft|facebook|github|e-?mail|phone|a code|password)$/i,
-// allow-any-unicode-next-line
-/^(?:立即|马上|确认|確認|使用.{1,12})?\s*(?:登\s*[录入錄]|退出登录|登出)$/, /^(?:提交|确认|確認|验证|驗證|校验)(?:验证码|驗證碼)?并?(?:登录|登入)?$/, /^(?:anmelden|einloggen|abmelden|se connecter|connexion|se déconnecter|iniciar sesión|cerrar sesión|entrar|accedi|inloggen|войти|выйти|ログイン|サインイン|ログアウト|로그인|로그아웃)$/i];
+	// allow-any-unicode-next-line
+	/^(?:立即|马上|确认|確認|使用.{1,12})?\s*(?:登\s*[录入錄]|退出登录|登出)$/, /^(?:提交|确认|確認|验证|驗證|校验)(?:验证码|驗證碼)?并?(?:登录|登入)?$/, /^(?:anmelden|einloggen|abmelden|se connecter|connexion|se déconnecter|iniciar sesión|cerrar sesión|entrar|accedi|inloggen|войти|выйти|ログイン|サインイン|ログアウト|로그인|로그아웃)$/i];
 /** Buttons such as "Continue" count as signing in only when the page says that it is for that. */
 // allow-any-unicode-next-line
 const SIGN_IN_PLACE = /\b(?:sign|log)[- ]?in\b|登录|登入|ログイン|로그인/i;
@@ -181,6 +181,7 @@ export function signsIn(f: IWebElementFacts): boolean {
 	}
 	// allow-any-unicode-next-line
 	return names.every(n => SIGN_IN.some(re => re.test(n)) && (!/^(?:提交|确认|確認|验证|驗證|校验|verify|(?:submit|confirm|enter|check)(?: (?:the|my|your))? (?:code|otp|passcode))$/i.test(n) || SIGN_IN_PLACE.test(f.heading))
+		// allow-any-unicode-next-line
 		|| /^(?:continue|next|submit|继续|繼續|下一步)$/i.test(n) && SIGN_IN_PLACE.test(f.heading) && !PAY_PLACE.test(f.heading) && !PAY_PLACE.test(URL.parse(f.url)?.pathname ?? ''));
 }
 

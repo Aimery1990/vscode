@@ -115,11 +115,18 @@ export class ReaderDocumentView extends Disposable {
 		// so its unit test runs under a bare `node --test` (Node's ESM loader knows .js but not .css).
 		this.element = document.createElement('div');
 		this.element.className = 'reader-document-view';
-		// fixed height: a long document scrolls inside this box instead of stretching the card (A5)
+		// fixed height: a long document scrolls inside this box instead of stretching the card (A5). The view is a
+		// flex item of the left column that takes the room it gets and never grows past it (`flex: 1 1 auto` with
+		// `min-height: 0`, and `overflow: hidden`), so its own content box has the column's height. DEMOW-0159 card 8:
+		// without that the column would clip a document taller than itself and the reading box inside (`content`, the
+		// one that scrolls) would never get a height of its own - a scroll of the reading area then could not move it
+		// and a wider / narrower column would put the reader back at the top of a page.
 		this.element.style.display = 'flex';
 		this.element.style.flexDirection = 'column';
+		this.element.style.flex = '1 1 auto';
 		this.element.style.height = '100%';
 		this.element.style.minHeight = '0';
+		this.element.style.overflow = 'hidden';
 		parent.appendChild(this.element);
 		this._register(this.disposables);
 		// the document listeners live in their own store too; register it so view.dispose() releases them as well
@@ -567,6 +574,9 @@ export class ReaderDocumentView extends Disposable {
 			zoomPitch = 0; // ... and its old height
 		}
 		this.pdfScrollGuard = true;
+		// DEMOW-0159 card 8: where the reader is at BEFORE the new page size (the page in view and how far
+		// down that page) is kept, so a Zoom in / Zoom out leaves them mid-page instead of at its top.
+		const keepAnchor = this.pdfAnchor();
 		for (const pageHost of this.pdfPageHosts) {
 			DOM.clearNode(pageHost);
 			delete pageHost.dataset.rendered;
@@ -580,10 +590,10 @@ export class ReaderDocumentView extends Disposable {
 			this.pdfScrollGuard = false;
 			return;
 		}
-		void this.renderPdfRange(host, pdf, Math.max(1, this.pdfPage - PDF_PAGE_KEEP), Math.min(pdf.numPages, this.pdfPage + PDF_PAGE_KEEP), token).then(() => {
+		void this.renderPdfRange(host, pdf, Math.max(1, keepAnchor.page - PDF_PAGE_KEEP), Math.min(pdf.numPages, keepAnchor.page + PDF_PAGE_KEEP), token).then(() => {
 			const pitch = this.pdfPageHeight();
 			if (pitch > 0 && this.content) {
-				this.content.scrollTop = (this.pdfPage - 1) * pitch;
+				this.content.scrollTop = this.pdfScrollTopFor(keepAnchor, pitch);
 			}
 			setTimeout(() => {
 				this.pdfScrollGuard = false;
@@ -655,7 +665,10 @@ export class ReaderDocumentView extends Disposable {
 			return; // the card moved to another document while the column was resizing
 		}
 		this.pdfScrollGuard = true;
-		const keepPage = this.pdfPage;
+		// DEMOW-0159 card 8: the place the reader is at BEFORE the new width - the page in view and how far down
+		// that page the column stands - is kept and put back below with the new pitch, so a wider or narrower
+		// column leaves the reader mid-page instead of at the top of the page.
+		const keep = this.pdfAnchor();
 		for (const pageHost of this.pdfPageHosts) {
 			DOM.clearNode(pageHost);
 			delete pageHost.dataset.rendered;
@@ -665,14 +678,17 @@ export class ReaderDocumentView extends Disposable {
 				pageHost.style.height = String(pitch) + 'px';
 			}
 		}
-		void this.renderPdfRange(host, pdf, Math.max(1, keepPage - PDF_PAGE_KEEP), Math.min(pdf.numPages, keepPage + PDF_PAGE_KEEP), token).then(() => {
+		void this.renderPdfRange(host, pdf, Math.max(1, keep.page - PDF_PAGE_KEEP), Math.min(pdf.numPages, keep.page + PDF_PAGE_KEEP), token).then(() => {
 			if (token !== this.pdfRenderToken) {
 				return; // a document switch happened while the re-layout rendered
 			}
 			const newPitch = this.pdfPageHeight();
 			if (newPitch > 0 && this.content) {
-				this.content.scrollTop = (keepPage - 1) * newPitch;
+				this.content.scrollTop = this.pdfScrollTopFor(keep, newPitch);
 			}
+			// the page in view is the one the anchor names: the label says it while the guard is up
+			this.pdfPage = keep.page;
+			this.updatePageLabel();
 			// the pages near the new scroll position render next (a column resize may have moved the
 			// viewport to a page that is not among the ones rendered above)
 			void this.renderVisiblePdfPages(host, pdf, token);
@@ -899,6 +915,38 @@ export class ReaderDocumentView extends Disposable {
 		const from = Math.max(1, this.pdfPage - PDF_PAGE_KEEP);
 		const to = Math.min(this.pdfPageHosts.length, this.pdfPage + PDF_PAGE_KEEP);
 		await this.renderPdfRange(host, pdf, from, to, token);
+	}
+
+	/**
+	 * DEMOW-0159 card 8: where the PDF shows NOW - the page in view and how far down THAT page the top of the column
+	 * is (0 = the top of the page, 1 = its bottom). The column width changes (a sash drag, the one-press wider /
+	 * narrower, a window resize) give the pages a new pitch, and {@link pdfScrollTopFor} puts this anchor back on it,
+	 * so the reader stays where they were reading instead of jumping to the top of the page.
+	 */
+	pdfAnchor(): { page: number; fraction: number } {
+		const total = this.pdfDoc?.numPages ?? 0;
+		const pitch = this.pdfPageHeight();
+		const top = this.content?.scrollTop ?? 0;
+		if (total > 0 && pitch > 0) {
+			const page = Math.max(1, Math.min(Math.floor(top / pitch) + 1, total));
+			const fraction = Math.min(1, Math.max(0, (top - (page - 1) * pitch) / pitch));
+			return { page, fraction };
+		}
+		return { page: Math.max(1, this.pdfPage), fraction: 0 };
+	}
+
+	/**
+	 * DEMOW-0159 card 8: the scrollTop that shows the given anchor at the new page pitch: the pages above the anchor
+	 * plus its share of the page it stands on. The same page and the same share of it as before the width changed.
+	 */
+	pdfScrollTopFor(anchor: { page: number; fraction: number }, pitch: number): number {
+		if (!(pitch > 0)) {
+			return (Math.max(1, anchor.page) - 1) * Math.max(0, this.pdfPageHeight());
+		}
+		const total = this.pdfDoc?.numPages ?? 0;
+		const page = total > 0 ? Math.max(1, Math.min(Math.round(anchor.page), total)) : Math.max(1, Math.round(anchor.page));
+		const share = Math.min(1, Math.max(0, anchor.fraction || 0));
+		return (page - 1) * pitch + share * pitch;
 	}
 
 	/** The height of one PDF page in the scrolling box at the current zoom (every page host is set to

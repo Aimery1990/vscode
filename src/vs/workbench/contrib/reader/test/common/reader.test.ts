@@ -19,6 +19,11 @@ import {
 	readerSourceLabel,
 	readerSplitOf,
 	readerVoiceForModel,
+	readerWebsiteAddressOf,
+	readerWebsiteLabel,
+	readerWebsiteCanonical,
+	readerWebsiteUrlIn,
+	READER_WEBSITE_SCHEMES,
 	stringifyReaderCardValue,
 	READER_AUDIO_FOLDER,
 	READER_AUDIO_PREFIX,
@@ -293,5 +298,54 @@ suite('DEMOW-0159 fix 3 and 4: the voice decisions of a Reader card', () => {
 		// no voice saved: stays Default
 		assert.strictEqual(readerVoiceForModel(undefined, OPENAI), undefined, 'no saved voice stays Default');
 		assert.strictEqual(readerVoiceForModel('  ', GEMINI), undefined, 'a blank voice stays Default');
+	});
+});
+
+suite('DEMOW-0159 card 8 helpers: the website in the left column of a Reader card', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('readerWebsiteAddressOf needs no scheme and keeps a scheme of its own', () => {
+		assert.deepStrictEqual(readerWebsiteAddressOf('en.wikipedia.org'), { url: 'https://en.wikipedia.org' }, 'a bare name gets https://');
+		assert.deepStrictEqual(readerWebsiteAddressOf('  localhost:8080  '), { url: 'http://localhost:8080' }, 'a local host and a port is an address without a scheme, served over plain http');
+		assert.deepStrictEqual(readerWebsiteAddressOf('127.0.0.1:3000/reader'), { url: 'http://127.0.0.1:3000/reader' }, 'a local address with a path keeps its path');
+		assert.deepStrictEqual(readerWebsiteAddressOf('http://127.0.0.1:3000/'), { url: 'http://127.0.0.1:3000' }, 'a scheme of its own is kept; the trailing slash is one shape of the same page');
+		assert.deepStrictEqual(readerWebsiteAddressOf('https://example.com/wiki/Book/'), { url: 'https://example.com/wiki/Book' }, 'a trailing slash of a path is taken off too');
+		assert.deepStrictEqual(readerWebsiteAddressOf('HTTPS://Example.COM/a'), { url: 'HTTPS://Example.COM/a' }, 'the spelling the user typed is kept');
+		assert.deepStrictEqual(readerWebsiteAddressOf('   '), {}, 'nothing typed: no address and no complaint');
+		assert.deepStrictEqual(readerWebsiteAddressOf(undefined), {}, 'nothing at all: no address and no complaint');
+	});
+
+	test('readerWebsiteCanonical puts the same page in one shape, so it is listed once', () => {
+		assert.strictEqual(readerWebsiteCanonical('http://127.0.0.1:8080/'), 'http://127.0.0.1:8080', 'the address of a page and the same with a trailing slash are one entry');
+		assert.strictEqual(readerWebsiteCanonical(' http://127.0.0.1:8080/// '), 'http://127.0.0.1:8080');
+		assert.strictEqual(readerWebsiteCanonical('https://en.wikipedia.org/wiki/Reader'), 'https://en.wikipedia.org/wiki/Reader', 'a whole address keeps its path');
+		assert.strictEqual(readerWebsiteCanonical(''), '', 'nothing typed stays nothing');
+		assert.strictEqual(readerWebsiteCanonical(undefined), '');
+		assert.strictEqual(readerWebsiteCanonical('https://'), 'https://', 'half an address is not changed');
+	});
+
+	test('readerWebsiteAddressOf refuses anything that is not an http or https address with one plain sentence', () => {
+		assert.deepStrictEqual(READER_WEBSITE_SCHEMES, ['http:', 'https:'], 'only these two schemes open');
+		for (const raw of ['ftp://files.example.com/book', 'file:///Users/x/book.pdf', 'javascript:alert(1)', 'note to self']) {
+			const result = readerWebsiteAddressOf(raw);
+			assert.strictEqual(result.url, undefined, `${raw} gives no address`);
+			assert.ok(/Only http and https addresses can be opened here\./.test(result.message ?? ''), `${raw} gets one plain sentence: ${result.message}`);
+		}
+	});
+
+	test('readerWebsiteLabel names a website by its title and its address', () => {
+		assert.strictEqual(readerWebsiteLabel('Reader Home', 'http://127.0.0.1:8080/'), 'Reader Home — http://127.0.0.1:8080/');
+		assert.strictEqual(readerWebsiteLabel('', 'http://127.0.0.1:8080/'), 'http://127.0.0.1:8080/', 'a page with no title yet stands under its address');
+		assert.strictEqual(readerWebsiteLabel('Reader Home', undefined), 'Reader Home');
+		assert.strictEqual(readerWebsiteLabel(undefined, undefined), '');
+	});
+
+	test('readerWebsiteUrlIn finds the address in a note source and gives undefined for a file name', () => {
+		assert.strictEqual(readerWebsiteUrlIn('Reader Home — http://127.0.0.1:8080/'), 'http://127.0.0.1:8080/');
+		assert.strictEqual(readerWebsiteUrlIn('http://127.0.0.1:8080/'), 'http://127.0.0.1:8080/');
+		assert.strictEqual(readerWebsiteUrlIn('https://en.wikipedia.org/wiki/Reader'), 'https://en.wikipedia.org/wiki/Reader');
+		assert.strictEqual(readerWebsiteUrlIn('book.pdf'), undefined, 'a plain file name is not a website');
+		assert.strictEqual(readerWebsiteUrlIn(''), undefined);
+		assert.strictEqual(readerWebsiteUrlIn(undefined), undefined);
 	});
 });
