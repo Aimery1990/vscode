@@ -9,11 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { BrowserMediaAction, IBrowserMediaState } from '../../../../platform/browserView/common/browserView.js';
-import { BrowserViewUri } from '../../../../platform/browserView/common/browserViewUri.js';
-import { IPlaywrightService } from '../../../../platform/browserView/common/playwrightService.js';
-import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IEditorService } from '../../../services/editor/common/editorService.js';
-import { IBrowserViewWorkbenchService } from '../../browserView/common/browserView.js';
+import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import type { INotRun } from '../common/notRun.js';
 import { IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
 import {
@@ -24,6 +20,7 @@ import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_A
 import { dialogRiskOf, IWebElementFacts, riskOfAddress, sendsOwnCode, signsIn, WebRisk, webRiskOf } from '../common/webRisk.js';
 import { IWebRule, savedNameOf, webRuleLine } from '../common/webRules.js';
 import { permissionRequests } from './permissionRequests.js';
+import { BuiltInWebPages, IWebPagesPlace, WebPlaceSteps } from './webPagesPlace.js';
 import { IWebRulesService } from './webRulesService.js';
 
 export const IWebPagesService = createDecorator<IWebPagesService>('anyagentWebPagesService');
@@ -132,39 +129,35 @@ type WebElement = IWebElementFacts & { readonly secret: boolean; readonly field?
 export class WebPagesService extends Disposable implements IWebPagesService {
 	declare readonly _serviceBrand: undefined;
 
+	private readonly place: IWebPagesPlace;
+	private readonly playwright: WebPlaceSteps;
 	private readonly works = new Map<string, IWork>();
 	private readonly steps = new SequencerByKey<string>();
 
 	constructor(
-		@IPlaywrightService private readonly playwright: IPlaywrightService,
-		@IEditorService private readonly editorService: IEditorService,
-		@IBrowserViewWorkbenchService private readonly views: IBrowserViewWorkbenchService,
+		@IInstantiationService instantiation: IInstantiationService,
 		@IWebRulesService private readonly rules: IWebRulesService,
 	) {
 		super();
+		this.place = instantiation.createInstance(BuiltInWebPages);
+		this.playwright = this.place.steps;
 		// a click that opens a new tab: the AI goes on there
-		this._register(this.views.registerOpenHandler({
-			shouldOpenEditor: (input, _owner, options) => {
-				const work = options.parentViewId ? [...this.works.values()].find(w => w.active && w.tabs.at(-1) === options.parentViewId) : undefined;
-				if (!work || !options.parentViewId) {
-					// CI-342: the page of a chat opened a window while the AI did nothing (the user clicked, or it came late): the chat's next step is in it
-					for (const w of this.works.values()) {
-						if (options.parentViewId && !w.active && !w.ofCard && this.pageOf(w) === options.parentViewId) {
-							w.tabs.push(input.id);
-							w.openedBy.set(input.id, options.parentViewId);
-						}
+		this._register(this.place.onOpened((id, parent) => {
+			const work = [...this.works.values()].find(w => w.active && w.tabs.at(-1) === parent);
+			if (!work) {
+				// CI-342: the page of a chat opened a window while the AI did nothing (the user clicked, or it came late): the chat's next step is in it
+				for (const w of this.works.values()) {
+					if (!w.active && !w.ofCard && this.pageOf(w) === parent) {
+						w.tabs.push(id);
+						w.openedBy.set(id, parent);
 					}
-					return true;
 				}
-				work.tabs.push(input.id);
-				work.openedBy.set(input.id, options.parentViewId);
-				if (this.views.getKnownBrowserViews().get(options.parentViewId)?.model?.visible) {
-					return true;
-				}
-				// (the user looks at something else: the new tab does not come to the front)
-				void this.editorService.openEditor({ resource: BrowserViewUri.forId(input.id), options: { pinned: true, inactive: true, preserveFocus: true } });
-				return false;
+				return true;
 			}
+			work.tabs.push(id);
+			work.openedBy.set(id, parent);
+			// (the user looks at something else: the new tab does not come to the front)
+			return this.place.isVisible(parent);
 		}));
 		this._register(toDisposable(() => this.works.forEach(w => w.listeners.forEach(l => l.dispose()))));
 	}
@@ -175,16 +168,16 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	}
 
 	isPageOnScreen(): boolean {
-		return [...this.views.getKnownBrowserViews().values()].some(v => v.model?.visible && /^https?:/.test(v.model.url));
+		return this.place.ids().some(id => this.place.isVisible(id) && /^https?:/.test(this.about(id).url));
 	}
 
 	lookAtFront(key: string): string | undefined {
-		const resource = this.editorService.activeEditor?.resource, id = resource && BrowserViewUri.getId(resource);
+		const id = this.place.front();
 		if (!id || !/^https?:/.test(this.about(id).url)) {
 			return undefined;
 		}
 		const work = this.workOf(key), now = this.pageOf(work);
-		if (now && now !== id && work.openedBy.get(now) === id && this.views.getKnownBrowserViews().get(now)?.model?.visible) {
+		if (now && now !== id && work.openedBy.get(now) === id && this.place.isVisible(now)) {
 			// (a small window this page opened still stands before it; he talks or types in the main window)
 			work.touched = false;
 			return webPageName(this.about(now));
@@ -214,13 +207,13 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 	/** The web pages that are open; a page keeps its number until it is closed. */
 	private openIds(): string[] {
-		const ids = [...this.views.getKnownBrowserViews().keys()].filter(id => /^https?:/.test(this.about(id).url));
+		const ids = this.place.ids().filter(id => /^https?:/.test(this.about(id).url));
 		ids.forEach(id => { if (!this.numbers.has(id)) { this.numbers.set(id, Math.max(0, ...this.numbers.values()) + 1); } });
 		return ids;
 	}
 
 	private async media(id: string, action: BrowserMediaAction): Promise<IBrowserMediaState> {
-		return await this.views.getKnownBrowserViews().get(id)?.model?.pageMedia(action).catch(() => undefined) ?? { count: 0, loud: false, failed: true };
+		return await this.place.media(id, action).catch(() => undefined) ?? { count: 0, loud: false, failed: true };
 	}
 
 	async openPages(key: string): Promise<string> {
@@ -295,7 +288,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		const page = this.about(id);
 		work.isCancelled = true;
-		const message = await this.views.getKnownBrowserViews().get(id)?.model?.holdPageBoxes(false).catch(() => undefined);
+		const message = await this.place.holdBoxes(id, false).catch(() => undefined);
 		return message === undefined ? '' : boxText(page, message, 'closed');
 	}
 
@@ -345,8 +338,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 	/** The tab the AI works on; closed ones are forgotten. */
 	private pageOf(work: IWork): string | undefined {
-		const known = this.views.getKnownBrowserViews();
-		while (work.tabs.length && !known.has(work.tabs[work.tabs.length - 1])) {
+		while (work.tabs.length && !this.place.has(work.tabs[work.tabs.length - 1])) {
 			const gone = work.tabs.pop()!;
 			work.ofUser.delete(gone);
 			work.listeners.get(gone)?.dispose();
@@ -356,8 +348,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	}
 
 	private about(id: string): { readonly title: string; readonly url: string } {
-		const model = this.views.getKnownBrowserViews().get(id)?.model;
-		return { title: model?.title ?? '', url: model?.url ?? '' };
+		return this.place.about(id);
 	}
 
 	private async step(call: IWebCall, work: IWork): Promise<IWebRun> {
@@ -448,17 +439,17 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 			if (args.where === 'page') {
 				if (call.inFront) {
-					await this.editorService.openEditor({ resource: BrowserViewUri.forId(other), options: { pinned: true, preserveFocus: true } });
+					await this.place.show(other);
 				}
 				return this.workIn(call, work, other);
 			}
 			const closed = webPageName(this.about(other));
 			await this.closeBox(work, other);
-			await this.editorService.closeEditors(this.editorService.findEditors(BrowserViewUri.forId(other)));
-			for (let i = 0; i < 20 && this.views.getKnownBrowserViews().has(other); i++) {
+			await this.place.close(other);
+			for (let i = 0; i < 20 && this.place.has(other); i++) {
 				await timeout(100);
 			}
-			if (this.views.getKnownBrowserViews().has(other)) {
+			if (this.place.has(other)) {
 				return failed(`The page is still open: ${closed}.`);
 			}
 			const now = this.pageOf(work);
@@ -626,10 +617,10 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	/** Without an address: the tab on the screen in Agent Central (CI-350), else the user picks one of the open tabs; the AI hears nothing of the others. */
 	private async useOpenPage(call: IWebCall, work: IWork, base: () => Parameters<typeof webUseRequest>[0], refused: (r: IPermissionRequest, onAnswer?: (a: IPermissionAnswer) => Promise<void> | void) => Promise<IWebRun | undefined>): Promise<IWebRun> {
 		const tabs: (IWebTab & { visible: boolean })[] = [];
-		for (const [id, input] of this.views.getKnownBrowserViews()) {
-			const url = input.model?.url ?? '';
+		for (const id of this.place.ids()) {
+			const { title, url } = this.about(id);
 			if (/^https?:/.test(url)) {
-				tabs.push({ id, title: input.model!.title, url, visible: input.model!.visible });
+				tabs.push({ id, title, url, visible: this.place.isVisible(id) });
 			}
 		}
 		if (!tabs.length) {
@@ -641,7 +632,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		if (no) {
 			return no;
 		}
-		if (!this.views.getKnownBrowserViews().has(id)) {
+		if (!this.place.has(id)) {
 			return failed('This tab was closed while the question was open.');
 		}
 		work.allowed = true;
@@ -682,10 +673,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	}
 
 	private async newTab(work: IWork, inFront: boolean): Promise<string> {
-		const id = generateUuid();
-		// (a tab that has loaded nothing yet cannot be worked on, so it begins with an empty page)
-		await this.views.getOrCreateLazy(id, { url: 'about:blank' }).resolve();
-		await this.editorService.openEditor({ resource: BrowserViewUri.forId(id), options: { pinned: true, inactive: !inFront, preserveFocus: true } });
+		const id = await this.place.create(inFront);
 		work.tabs.push(id);
 		return id;
 	}
@@ -693,20 +681,12 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	/** The AI can work on this tab, and AnyAgent sees when the user does something on it. */
 	private async follow(key: string, work: IWork, id: string): Promise<void> {
 		if (!work.listeners.has(id)) {
-			const model = await this.views.getKnownBrowserViews().get(id)?.resolve();
+			const page = await this.place.resolve(id);
 			const store = new DisposableStore();
 			work.listeners.set(id, store);
-			if (model) {
-				// (a tab that a click opened: it cannot be worked on before something is loaded in it)
-				// (CI-346: a page with a video is never done with loading: 0.3 s are enough when it has a title, else 1.5 s)
-				for (let i = 0; i < 100 && (!model.url || (model.loading && i < (model.title ? 3 : 15))); i++) {
-					await timeout(100);
-				}
-				if (!model.visible) {
-					// (a page that was never drawn has no size, and nothing on it can be clicked)
-					await model.captureScreenshot().catch(() => undefined);
-				}
-				store.add(model.onDidUserInput(() => {
+			if (page) {
+				await page.whenLoaded();
+				store.add(page.onDidUserInput(() => {
 					if (work.waiting) {
 						permissionRequests.holdCountdown(work.waiting);
 					}
@@ -754,7 +734,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		}
 		await this.noteSecrets(call.key, work, id);
 		work.boxes.add(id);
-		await this.views.getKnownBrowserViews().get(id)?.model?.holdPageBoxes(true).catch(() => undefined);
+		await this.place.holdBoxes(id, true).catch(() => undefined);
 		const run = () => this.playwright.invokeFunction(sessionOf(call.key), id, script, args);
 		const { result: r, notSent } = script === STEPS.open ? { result: await this.stoppable(call.token, run()), notSent: undefined } : await this.holding(call, work, id, run);
 		const now = this.pageOf(work);
