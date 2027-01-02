@@ -10,6 +10,8 @@ import { ChromeLinkRequest, IChromeLinkEvent, IChromeLinkService, IChromeLinkSta
 import { ChromeWebPages } from '../../browser/webPagesChrome.js';
 import { webPromptBlock, webToolDefs, WEB_TOOL_DEFS } from '../../common/webPages.js';
 
+const FILES = { file: '', folder: '' };
+
 suite('AnyAgent: web pages in the user\'s Chrome', () => {
 	const store = new DisposableStore();
 	teardown(() => store.clear());
@@ -17,7 +19,7 @@ suite('AnyAgent: web pages in the user\'s Chrome', () => {
 
 	const page = (id: number, more: Partial<IChromePage> = {}): IChromePage => ({ id, title: `t${id}`, url: `https://${id}.example/`, visible: false, front: false, loading: false, loud: false, ...more });
 
-	function chrome(state: IChromeLinkState = { isRegistered: true, file: '', extension: '0.1.0' }) {
+	function chrome(state: IChromeLinkState = { isRegistered: true, ...FILES, extension: '0.1.0' }) {
 		const pages = store.add(new Emitter<readonly IChromePage[]>()), states = store.add(new Emitter<IChromeLinkState>()), events = store.add(new Emitter<IChromeLinkEvent>());
 		const calls: string[] = [], asked: ChromeLinkRequest[] = [];
 		const link = { onDidChangePages: pages.event, onDidChangeState: states.event, onEvent: events.event, getState: async () => state, getPages: async () => [page(1, { loud: true, visible: true, front: true })], ask: async (r: ChromeLinkRequest) => { asked.push(r); return 5; } } as unknown as IChromeLinkService;
@@ -73,10 +75,10 @@ suite('AnyAgent: web pages in the user\'s Chrome', () => {
 	});
 
 	test('one plain sentence when Chrome is not there', async () => {
-		assert.match((await chrome({ isRegistered: false, file: '' }).place.problem())!, /^AnyAgent is not connected to Chrome\./);
-		const c = chrome({ isRegistered: true, file: '' });
+		assert.match((await chrome({ isRegistered: false, ...FILES }).place.problem())!, /^AnyAgent is not connected to Chrome\./);
+		const c = chrome({ isRegistered: true, ...FILES });
 		assert.match((await c.place.problem())!, /^Chrome is not connected now: it is closed, or the AnyAgent extension is missing/);
-		c.states.fire({ isRegistered: true, file: '', extension: '0.1.0' });
+		c.states.fire({ isRegistered: true, ...FILES, extension: '0.1.0' });
 		assert.strictEqual(await c.place.problem(), undefined);
 	});
 

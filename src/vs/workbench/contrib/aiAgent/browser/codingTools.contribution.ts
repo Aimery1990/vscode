@@ -118,12 +118,11 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.web', "Agent Central may run Browser components and HTTP requests that send data (POST, PUT, PATCH, DELETE), which can change things on web servers (the same as \"Web requests\" on an AI Agent card). Reading with GET is always allowed.")
 		},
-		// CI-355: the choice comes into Settings with the page that connects Chrome (stage 4)
+		// CI-355: chosen in Settings > Web Browser
 		[WEB_BROWSER_SETTING]: {
 			type: 'string',
 			enum: ['builtIn', 'chrome'],
 			default: 'builtIn',
-			included: false,
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.webBrowser', "Where the AI works on web pages: in the tabs of AnyAgent, or in your own Chrome.")
 		}

@@ -45,6 +45,11 @@ export function chromeHostsFolder(): string {
 	return process.env['ANYAGENT_CHROME_HOSTS_FOLDER'] || join(homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'NativeMessagingHosts');
 }
 
+/** The built extension: next to the program folder, both in the repository and in an installed app. */
+export function chromeExtensionFolder(appRoot: string): string {
+	return process.env['ANYAGENT_CHROME_EXT_FOLDER'] || join(dirname(appRoot), 'ChromeExt', 'dist');
+}
+
 interface IProfile {
 	readonly socket: Socket;
 	extension: string;
@@ -85,6 +90,7 @@ export class ChromeLinkMain extends Disposable implements IChromeLinkService {
 		hostsFolder: string,
 		private readonly _launch: IChromeHostLaunch,
 		private readonly _log: ILogService,
+		private readonly _extensionFolder = '',
 	) {
 		super();
 		this._folder = join(userDataPath, CHROME_LINK_FOLDER);
@@ -101,7 +107,16 @@ export class ChromeLinkMain extends Disposable implements IChromeLinkService {
 	}
 
 	async getState(): Promise<IChromeLinkState> {
-		return { isRegistered: await this._isRegistered(), file: this._file, ...(this._chrome?.extension ? { extension: this._chrome.extension } : {}) };
+		const folderVersion = await this._folderVersion();
+		return { isRegistered: await this._isRegistered(), file: this._file, folder: this._extensionFolder, ...(folderVersion ? { folderVersion } : {}), ...(this._chrome?.extension ? { extension: this._chrome.extension } : {}) };
+	}
+
+	private async _folderVersion(): Promise<string | undefined> {
+		try {
+			return String(JSON.parse(await fs.readFile(join(this._extensionFolder, 'manifest.json'), 'utf8')).version);
+		} catch {
+			return undefined;
+		}
 	}
 
 	connect(): Promise<IChromeLinkState> {

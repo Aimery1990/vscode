@@ -14,7 +14,7 @@ import { IInstantiationService } from '../../../../platform/instantiation/common
 import { WEB_BROWSER_SETTING } from '../common/webPages.js';
 import { BuiltInWebPages, IWebPagesPlace, IWebPlacePage } from './webPagesPlace.js';
 
-const NOT_CONNECTED = 'AnyAgent is not connected to Chrome. Tell the user: open Settings in AnyAgent and click Connect for Chrome. Do not try another way.';
+const NOT_CONNECTED = 'AnyAgent is not connected to Chrome. Tell the user: in AnyAgent open Settings > Web Browser and click Connect. Do not try another way.';
 const NOT_THERE = 'Chrome is not connected now: it is closed, or the AnyAgent extension is missing or switched off in it. Tell the user: open Chrome and click the AnyAgent icon on the page you should work on. Do not try another way.';
 const NO_PAGE = 'The user has given you no page in Chrome. Tell the user: open the page in Chrome and click the AnyAgent icon there once. Or, when the address is known, open it yourself with "url".';
 const STOPPED = 'The user stopped you in Chrome.';

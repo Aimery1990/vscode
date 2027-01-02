@@ -8,6 +8,7 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { $, addDisposableListener, append, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { isMacintosh, isNative } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -34,6 +35,7 @@ import { RequestChannelClient } from '../../../../platform/request/common/reques
 import { CredentialsSettingsTab } from './credentialsSettingsTab.js';
 import { McpSettingsTab } from './mcpSettingsTab.js';
 import { RulesSettingsTab } from './rulesSettingsTab.js';
+import { WebBrowserSettingsTab } from './webBrowserSettingsTab.js';
 import { renderAgentPermissionsSettings } from './agentPermissionsSettings.js';
 import { ICodingToolsService } from '../../aiAgent/browser/codingToolsService.js';
 import { IAgentPermissionsService } from '../../aiAgent/browser/agentPermissionsService.js';
@@ -46,7 +48,7 @@ import { createModelPickerField } from '../../customModules/browser/modelPickerF
 import { orderProviderCards, PROVIDER_CARD_DISABLED_SUFFIX, PROVIDER_CARD_PICKER_LABEL, PROVIDER_CARD_SELECTED_STORAGE_KEY, restoredScrollTop, selectedProviderCard, selectionAfterDelete } from '../common/providerCardOrder.js';
 import { accButton, accField, accIconButton, accPill, accSelectWrap } from '../../customModules/browser/componentCardStyles.js';
 
-export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Rules' | 'Credentials' | 'McpServers' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
+export type AccountPanelTab = 'Account' | 'General' | 'Permissions' | 'Rules' | 'Credentials' | 'McpServers' | 'WebBrowser' | 'Appearance' | 'Models' | 'VoiceModels' | 'Customizations';
 
 /** The overlay of the most recently opened account dialog, per document (shared across instances so only one is shown). */
 const activeAccountModalOverlays = new WeakMap<Document, HTMLElement>();
@@ -72,6 +74,8 @@ const NAV_GROUPS: readonly { readonly section: string; readonly items: readonly 
 			{ id: 'Models', label: 'AI LLM Providers', icon: Codicon.chip },
 			{ id: 'VoiceModels', label: 'Voice & Audio Models', icon: Codicon.mic },
 			{ id: 'McpServers', label: 'MCP Servers', icon: Codicon.plug },
+			// CI-355: only where the AI can work in Chrome
+			...(isMacintosh && isNative ? [{ id: 'WebBrowser', label: 'Web Browser', icon: Codicon.globe } as const] : []),
 			{ id: 'Customizations', label: 'Agent Customizations', icon: Codicon.commentDiscussion }
 		]
 	}
@@ -84,6 +88,7 @@ const TAB_CRUMBS: Record<AccountPanelTab, string> = {
 	Rules: 'Rules',
 	Credentials: 'Credentials',
 	McpServers: 'MCP Servers',
+	WebBrowser: 'Web Browser',
 	Appearance: 'Appearance',
 	Models: 'Models',
 	VoiceModels: 'Voice Models',
@@ -466,6 +471,8 @@ export class AccountManagementDialog extends Disposable {
 			await tab.render(page, targetDocument);
 		} else if (this.activeTab === 'Rules') {
 			await this._credentialsDisposables.add(this.instantiationService.createInstance(RulesSettingsTab)).render(page);
+		} else if (this.activeTab === 'WebBrowser') {
+			await this._credentialsDisposables.add(this.instantiationService.createInstance(WebBrowserSettingsTab)).render(page);
 		} else if (this.activeTab === 'McpServers') {
 			this._credentialsDisposables.add(this.instantiationService.createInstance(McpSettingsTab)).render(page);
 		} else if (this.activeTab === 'Models') {

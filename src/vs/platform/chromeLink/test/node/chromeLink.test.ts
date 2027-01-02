@@ -74,7 +74,7 @@ import { readNativeMessages, writeNativeMessage } from '../../node/nativeMessage
 	test('connect writes the registration for our extension only, disconnect deletes it', async () => {
 		const main = app();
 		await main.start();
-		assert.deepStrictEqual(await main.getState(), { isRegistered: false, file: join(hosts, 'com.urbay.anyagent.json') });
+		assert.deepStrictEqual(await main.getState(), { isRegistered: false, file: join(hosts, 'com.urbay.anyagent.json'), folder: '' });
 		assert.strictEqual(await fs.stat(join(dir, CHROME_LINK_FOLDER)).then(() => true, () => false), false);
 
 		assert.strictEqual((await main.connect()).isRegistered, true);

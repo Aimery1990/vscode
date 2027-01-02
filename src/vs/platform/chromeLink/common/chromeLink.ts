@@ -29,6 +29,10 @@ export interface IChromeLinkState {
 	readonly file: string;
 	/** The version of the extension that is connected now. */
 	readonly extension?: string;
+	/** The folder to choose in Chrome for "Load unpacked". */
+	readonly folder: string;
+	/** The version of the extension in this folder; undefined: it is not there. */
+	readonly folderVersion?: string;
 }
 
 /** To the extension: a CDP message, or: nothing works on the pages now (then Chrome takes its debugging bar away). */

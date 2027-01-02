@@ -156,7 +156,7 @@ import { ANYAGENT_MCP_SERVER_CHANNEL } from '../../platform/anyagentMcpServer/co
 import { AnyAgentMcpServerMain } from '../../platform/anyagentMcpServer/node/anyagentMcpServerMain.js';
 import { mcpServeLaunch } from '../../platform/anyagentMcpServer/node/mcpServeLaunch.js';
 import { CHROME_LINK_CHANNEL } from '../../platform/chromeLink/common/chromeLink.js';
-import { chromeHostLaunch, chromeHostsFolder, ChromeLinkMain } from '../../platform/chromeLink/node/chromeLinkMain.js';
+import { chromeExtensionFolder, chromeHostLaunch, chromeHostsFolder, ChromeLinkMain } from '../../platform/chromeLink/node/chromeLinkMain.js';
 
 type OSProxyConfigEvent = {
 	readonly success: boolean;
@@ -1445,7 +1445,7 @@ export class CodeApplication extends Disposable {
 
 		// CI-355: the user's own Chrome, when it was connected in Settings: one connection, shared by all windows
 		if (isMacintosh) {
-			const chromeLink = disposables.add(new ChromeLinkMain(mcpEnvironment.userDataPath, chromeHostsFolder(), chromeHostLaunch(mcpEnvironment.appRoot, mcpEnvironment.userDataPath), this.logService));
+			const chromeLink = disposables.add(new ChromeLinkMain(mcpEnvironment.userDataPath, chromeHostsFolder(), chromeHostLaunch(mcpEnvironment.appRoot, mcpEnvironment.userDataPath), this.logService, chromeExtensionFolder(mcpEnvironment.appRoot)));
 			const chromeLinkChannel = ProxyChannel.fromService(chromeLink, disposables);
 			mainProcessElectronServer.registerChannel(CHROME_LINK_CHANNEL, chromeLinkChannel);
 			sharedProcessClient.then(client => client.registerChannel(CHROME_LINK_CHANNEL, chromeLinkChannel));

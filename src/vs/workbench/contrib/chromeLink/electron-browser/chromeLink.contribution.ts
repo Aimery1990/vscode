@@ -10,7 +10,7 @@ import { registerMainProcessRemoteService, registerSharedProcessRemoteService } 
 registerMainProcessRemoteService(IChromeLinkService, CHROME_LINK_CHANNEL);
 registerSharedProcessRemoteService(IChromeStepsService, CHROME_STEPS_CHANNEL);
 
-// CI-355: for the buttons in Settings (stage 4). Not in the command palette.
+// CI-355: the same as the button in Settings > Web Browser. Not in the command palette.
 if (isMacintosh) {
 	CommandsRegistry.registerCommand('_anyagent.chrome.state', accessor => accessor.get(IChromeLinkService).getState());
 	CommandsRegistry.registerCommand('_anyagent.chrome.connect', accessor => accessor.get(IChromeLinkService).connect());
