@@ -18,7 +18,7 @@ import { WORKFLOW_TRANSIENT_KEYS } from './workflowTransientFields.js';
 
 /** Component keys that only hold the last run's telemetry (never part of the definition). */
 export const CANVAS_RUNTIME_ONLY_KEYS: ReadonlySet<string> = new Set([
-	'lastExecutionStatus', 'lastExecutionDurationMs', 'lastExecutedAt', 'lastExecutionOutput', 'lastExecutionLog', 'lastExecutionInputs',
+	'lastExecutionStatus', 'lastExecutionDurationMs', 'lastStartedAt', 'lastExecutedAt', 'lastExecutionOutput', 'lastExecutionLog', 'lastExecutionInputs',
 	'pythonResult', 'pythonOutput', 'lastResolvedUrl', 'lastExecutedUrl',
 	'httpResponseStatus', 'httpResponseStatusText', 'httpResponseHeaders', 'httpResponseBody', 'httpResponseData', 'httpLastExecutionTime', 'httpLastDurationMs',
 	'tableLastExecutionTime', 'tableLastDurationMs', 'tableLastSqlOutput', 'debugPromptOutput', 'lastAiAgentRun', 'lastPromptTurns', 'lastPromptCheck',

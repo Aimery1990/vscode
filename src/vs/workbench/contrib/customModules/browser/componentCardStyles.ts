@@ -38,7 +38,7 @@
  */
 
 import './media/componentCard.css';
-import { $, addDisposableListener, append, getWindow } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, getWindow, reset } from '../../../../base/browser/dom.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -242,6 +242,28 @@ export function accCardSubline(target: HTMLElement): { element: HTMLElement; var
 	const varSlot = $('span.acc-card-var-slot');
 	const element = $('div.acc-card-subline', undefined, target, varSlot);
 	return { element, varSlot };
+}
+
+/** CI-357: the line "Started: ... · Finished: ..." of a card (on a narrow card two lines). */
+export function renderRunTimes(text = ''): HTMLElement {
+	const line = $('div.acc-run-times');
+	setRunTimes(line, text);
+	return line;
+}
+
+/** Changes only the words of the line. A time that is not known yet keeps its room (hidden), so nothing moves when it comes. */
+export function setRunTimes(line: HTMLElement, text: string): void {
+	if (line.firstChild && line.title === text) {
+		return;
+	}
+	const [first, second] = text.split(' · ');
+	const hidden = (shown: string | undefined) => ({ style: shown ? '' : 'visibility: hidden;' });
+	line.title = text;
+	reset(line,
+		$('span.acc-run-time', hidden(first), first || 'Started: 0000-00-00 00:00:00', $('span', hidden(second), ' ·')),
+		' ',
+		$('span.acc-run-time', hidden(second), second || 'Finished: 0000-00-00 00:00:00')
+	);
 }
 
 export interface IAccTextboxOptions {

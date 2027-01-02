@@ -16,6 +16,9 @@
 import { IReachState, reachStatusText } from '../../aiAgent/common/modelReach.js';
 import { IWebNotAllowed, IWebPermissionAnswered, IWebPermissionRequest, IWebPermissionState } from '../../centeredChat/common/agentCentralWebPermission.js';
 import { withoutOpenWord } from '../../centeredChat/common/agentCentralWebChat.js';
+import { runTimesPlaceOf } from '../../customModules/common/cardRunTimes.js';
+import { cardRunTimesOf } from '../../workspacesExplorer/common/cardRunMarks.js';
+import { ITicketLastRunCard } from '../../workspacesExplorer/common/ticketFailure.js';
 
 /** The cards a web user can run, with the words of their Run button on the computer. */
 export const WEB_RUNNABLE_CARD_BUTTONS: Readonly<Record<string, string>> = Object.freeze({
@@ -241,4 +244,33 @@ export function workflowRunForWeb(run: { readonly status?: string } | undefined)
 	}
 	const live = run.status === 'running' || run.status === 'paused' || run.status === 'waiting_human' || run.status === 'waiting';
 	return { status: run.status, can_stop: live, can_resume: run.status === 'paused' };
+}
+
+/** CI-357: the last run of a card for the page (ISO times; the page shows them in the phone's own time zone). */
+export interface IAnyAgentWebCardRunTimes {
+	readonly started_at?: string;
+	readonly ended_at: string;
+}
+
+/**
+ * CI-357: adds `card_run_times` to a getTicket answer: { <card id>: times } for the cards with a finished run whose end is
+ * known, the same times as the card's line on the desktop. `cards`: the cards of the ticket's `last_run.json`.
+ */
+export function addCardRunTimesForWeb(result: Record<string, unknown>, cards: readonly ITicketLastRunCard[] | undefined): void {
+	const schema = result.schema_definition as { readonly fields?: unknown } | undefined;
+	const data = (result.self_defined_data ?? {}) as Record<string, unknown>;
+	const out: Record<string, IAnyAgentWebCardRunTimes> = {};
+	for (const f of (Array.isArray(schema?.fields) ? schema.fields : []) as { readonly id?: string; readonly label?: string; readonly type?: string }[]) {
+		const key = f?.id || f?.label;
+		if (!key || !runTimesPlaceOf(f.type)) {
+			continue;
+		}
+		const step = cards?.find(c => c.id === f.id || c.label === f.label);
+		const run = cardRunTimesOf(step, String(f.type), data[f.label ?? ''] ?? data[f.id ?? '']);
+		if (run?.endedAt) {
+			const startedAt = run.startedAt ?? (run.durationMs ? new Date(Date.parse(run.endedAt) - run.durationMs).toISOString() : undefined);
+			out[key] = { ...(startedAt ? { started_at: startedAt } : {}), ended_at: run.endedAt };
+		}
+	}
+	result.card_run_times = out;
 }

@@ -2,6 +2,7 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { ICardRunTimes } from '../../customModules/common/cardRunTimes.js';
 import { durationText } from './durationText.js';
 
 /**
@@ -177,4 +178,26 @@ export function sshRunStatus(run: { readonly exitCode?: number; readonly error?:
 		return run.durationMs !== undefined && Number.isFinite(run.durationMs) ? { text: durationText(run.durationMs), ok: true } : undefined;
 	}
 	return { text: `Exit code: ${run.exitCode}${ms}`, ok: run.exitCode === 0 };
+}
+
+/** CI-357: what the ticket page's own run of an AI Prompt, Browser or Data Table card keeps in the card's value. */
+export const OWN_RUN_TIME_KEYS = ['runStartedAt', 'runFinishedAt'] as const;
+
+/**
+ * CI-357: when the run a card shows started and finished: its step of a run, or what the card's own value says when that run
+ * was later. Of an older step only the end of the whole ticket run is known: that is not the card's end, so it is not used.
+ */
+export function cardRunTimesOf(step: ICardRunTimes | undefined, type: string, value: unknown): ICardRunTimes | undefined {
+	const saved = savedCardTimes(type, value);
+	return !step?.endedAt ? saved : saved?.endedAt && Date.parse(saved.endedAt) > Date.parse(step.endedAt) + SAVED_NEWER_SLACK_MS ? saved : step;
+}
+
+function savedCardTimes(type: string, value: unknown): ICardRunTimes | undefined {
+	const o = obj(value);
+	const own = time(o?.runFinishedAt);
+	const run = savedCardRun(type, value);
+	if (own !== undefined && !(run?.at !== undefined && run.at > own)) {
+		return { startedAt: str(o?.runStartedAt), endedAt: str(o?.runFinishedAt) };
+	}
+	return run?.at === undefined ? undefined : { endedAt: new Date(run.at).toISOString(), durationMs: run.durationMs };
 }

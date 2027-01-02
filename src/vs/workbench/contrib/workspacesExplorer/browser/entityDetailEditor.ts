@@ -109,6 +109,7 @@ import { IProjectMapService } from '../../aiAgent/browser/projectMapService.js';
 import { ISkillsService } from '../../skills/common/skillsService.js';
 import { skillPlaceOfCard } from '../../skills/common/skillText.js';
 import { buildComponentOutputModel } from '../../customModules/common/componentOutputModel.js';
+import { cardRunTimesText, ICardRunTimes, runTimesPlaceOf } from '../../customModules/common/cardRunTimes.js';
 import { renderComponentOutputView } from '../../customModules/browser/componentOutputView.js';
 import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from '../../customModules/browser/outputFormatView.js';
 import { aiAgentRunStatus, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
@@ -171,7 +172,7 @@ import { CREDENTIAL_MASK, CredentialRunResolver, ICredentialVaultService, isPlai
 import { AI_PROMPT_ICON, getComponentProps, getComponentSpec } from '../../customModules/common/componentRegistry.js';
 import { isServerDatabase, SERVER_DATABASES } from '../../../../platform/databases/common/databaseAddress.js';
 import { changeDataTableConnection, changeDataTableTables, dataTableSummary, DataTableView, IDataTableHost, IDataTableMemory, IDataTableState, newDataTableMemory, savedDataTables, usesDataTableView } from '../../customModules/browser/dataTableView.js';
-import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
+import { ACC_CARD_CLASS, ACC_HIDDEN_CLASS, accButton, accCardHeader, accCardSubline, accChip, accChipRow, accDivider, accField, accFilterPill, accIconButton, accOutputPlaceholder, accPill, accSection, accSectionHeader, accSelectWrap, accShortenedHint, accShowMenu, setShortenedHint, accToggle, accToggleRow, accDialogFrame, renderRunTimes, setRunTimes, IAccMenuItem } from '../../customModules/browser/componentCardStyles.js';
 import { ACC_ADOPT_PRIMARY_CLASS, accAdoptCardChrome, accAdoptTypeInfo } from '../../customModules/browser/componentCardAdopt.js';
 import { formatPromptCount, formatPromptTargetLine, PROMPT_OUTPUT_PLACEHOLDER, PROMPT_SETTINGS_TITLE } from '../../customModules/common/aiPromptDisplay.js';
 import { bindThinkingSelect, IThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
@@ -203,7 +204,7 @@ import { PageFolds, putFolds, readFolds } from './pageFolds.js';
 import { partName, patchPage, rememberBuilt, takeOver } from './pagePatch.js';
 import { coverPage, IPageCover } from './ticketPageCover.js';
 import { changedTicketFiles, readTicketFileState, TICKET_FILE_CHECK_MS, ticketMdAttributes } from './ticketFileState.js';
-import { restoreCardRunMarks, sshRunStatus } from '../common/cardRunMarks.js';
+import { cardRunTimesOf, restoreCardRunMarks, savedCardRun, sshRunStatus } from '../common/cardRunMarks.js';
 import { ITicketLastRunCard, lastRunTicketOutcome, mergeCardRunIntoLastRun, parseTicketLastRunRecord, readTicketLastRunRecord, TICKET_LAST_RUN_FILE_NAME, writeTicketLastRunRecord } from '../common/ticketFailure.js';
 import { ICustomValuesMerge, mergeCustomValuesForSave, parseTicketMdValues } from '../common/ticketCustomValues.js';
 import { applyCardValueKeyMoves } from '../common/ticketCardValueKeys.js';
@@ -480,6 +481,8 @@ interface IEditorParts {
 	ticketParameterInputs?: Array<HTMLInputElement | HTMLSelectElement>;
 	ticketParametersCard?: HTMLElement;
 	ticketStepBadgeContainer?: HTMLElement;
+	/** CI-357: when the card's run started and finished. */
+	runTimes?: HTMLElement;
 	ttsAudioPlayerMount?: HTMLElement;
 	ttsAutoplayCheckbox?: HTMLInputElement;
 	ttsCachedBadge?: HTMLElement;
@@ -1694,6 +1697,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				...(c.status === 'skipped' ? { skipReason: SKIP_REASON_DISABLED } : {}),
 				durationMs: c.durationMs ?? 0,
 				...(c.error ? { error: c.error } : {}),
+				...(c.startedAt ? { startedAt: c.startedAt } : {}),
+				...(c.endedAt ? { endedAt: c.endedAt } : {}),
 				...(Number.isFinite(Date.parse(c.at)) ? { at: Date.parse(c.at) } : {})
 			}));
 		} else if (this._lastExecutionStepResults && (!lastRun || this._lastExecutionRunAt === lastRun.at)) {
@@ -1769,30 +1774,147 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 		const fieldId = card.getAttribute('data-field-id') || '';
 		const fieldLabel = card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || '';
 		const fieldType = card.getAttribute('data-field-type') || '';
-		const step: IPrimitiveExecutionStepResult = { fieldId, fieldLabel, fieldType, status: ok ? 'success' : 'failed', durationMs: durationMs ?? 0, ...(error ? { error } : {}) };
+		const now = Date.now();
+		const times = { startedAt: this._cardRunStarts.get(this._runTimesKey(card)) ?? new Date(now - (durationMs ?? 0)).toISOString(), endedAt: new Date(now).toISOString() };
+		const step: IPrimitiveExecutionStepResult = { fieldId, fieldLabel, fieldType, status: ok ? 'success' : 'failed', durationMs: durationMs ?? 0, ...times, ...(error ? { error } : {}) };
 		const same = (r: IPrimitiveExecutionStepResult) => (!!fieldId && r.fieldId?.toLowerCase() === fieldId.toLowerCase()) || (r.fieldLabel || '').toLowerCase() === fieldLabel.toLowerCase();
 		this._stepMarks = [...(this._stepMarks ?? []).filter(r => !same(r)), step];
 		card.classList.remove('ticket-step-running', 'ticket-step-success', 'ticket-step-failed', 'ticket-step-ignored', 'ticket-step-skipped');
 		card.classList.add(ok ? 'ticket-step-success' : 'ticket-step-failed');
 		const d = durationMs !== undefined && durationMs > 0 ? ` (${durationText(durationMs)})` : '';
 		this._updateCardStatusBadge(card, ok ? 'success' : 'failed', ok ? `Done${d}` : `Failed${d}`, error);
+		this._setCardRunTimes(card, times);
 		this._aiAgentStateWords.get(card)?.();
 		partsOf(card).ignoredFailureNote?.remove();
 		if (record && fieldLabel) {
-			void this._recordCardOwnRun({ id: fieldId, label: fieldLabel, type: fieldType }, ok, durationMs, error).catch(err => console.warn('[CardRun] Could not record the card run:', err));
+			void this._recordCardOwnRun({ id: fieldId, label: fieldLabel, type: fieldType }, ok, durationMs, error, times).catch(err => console.warn('[CardRun] Could not record the card run:', err));
+		}
+	}
+
+	// ---- CI-357: when a card's run started and finished (the line under its title) ----
+
+	/** card -> the start (ISO) of the run that goes on now */
+	private readonly _cardRunStarts = new Map<string, string>();
+	/** card -> the times of its step in the last run */
+	private _cardStepTimes = new Map<string, ICardRunTimes>();
+	/** card -> the times of its own run on this page, for the types that keep them in their value (OWN_RUN_TIME_KEYS) */
+	private readonly _ownRunTimes = new Map<string, ICardRunTimes>();
+
+	private _runTimesKey(card: HTMLElement): string {
+		return (card.getAttribute('data-field-id') || card.getAttribute('data-field-label') || card.getAttribute('data-field-key') || '').toLowerCase();
+	}
+
+	/** Puts the line into the free left side of the row with the "-> name" chip, else under the title (its height is kept). */
+	private _addCardRunTimes(card: HTMLElement, titleRow: HTMLElement, chipSlot: HTMLElement | undefined, values: Readonly<Record<string, unknown>>): void {
+		const place = runTimesPlaceOf(card.getAttribute('data-field-type') || '');
+		if (!place || this._isPreviewMode || this._isEmbeddedInWorkflow || card.classList.contains('wf-step-card')) {
+			return;
+		}
+		const row = chipSlot?.parentElement;
+		const words = !!row?.firstElementChild?.textContent?.trim();
+		if (place === 'row' && !words && !chipSlot?.childElementCount) {
+			return;
+		}
+		const line = part('runTimes', renderRunTimes());
+		if (row && chipSlot && (place === 'row' || !words)) {
+			row.classList.add('acc-card-subline-times');
+			if (!words && row.firstElementChild !== chipSlot) {
+				row.firstElementChild?.classList.add(ACC_HIDDEN_CLASS); // (the empty place of the words)
+			}
+			row.insertBefore(line, chipSlot);
+		} else {
+			(row ?? titleRow).after(line);
+		}
+		refreshParts(card);
+		this._showCardRunTimes(card, values);
+	}
+
+	/** The words of the line; '' when nothing is known. */
+	private _cardRunTimesText(card: HTMLElement, values: Readonly<Record<string, unknown>> = this._lastParsedData?.customMetadata ?? {}): string {
+		const key = this._runTimesKey(card);
+		const startedAt = this._cardRunStarts.get(key);
+		if (startedAt) {
+			return cardRunTimesText({ startedAt });
+		}
+		const own = this._ownRunTimes.get(key);
+		const value = values[card.getAttribute('data-field-label') || ''] ?? values[card.getAttribute('data-field-key') || ''] ?? values[card.getAttribute('data-field-id') || ''];
+		return cardRunTimesText(own?.endedAt ? own : cardRunTimesOf(this._cardStepTimes.get(key), card.getAttribute('data-field-type') || '', value));
+	}
+
+	private _showCardRunTimes(card: HTMLElement, values?: Readonly<Record<string, unknown>>): void {
+		const key = this._runTimesKey(card);
+		// (the page may have drawn the card anew while it ran)
+		for (const c of new Set([card, ...this._pageCards().filter(live => this._runTimesKey(live) === key)])) {
+			const { runTimes: line, promptStatusText, browserFetchStatus } = partsOf(c);
+			const text = line ? this._cardRunTimesText(c, values) : '';
+			if (!line) {
+				continue;
+			}
+			setRunTimes(line, text);
+			// The same time a second time in the card's pill; an older result without a line keeps it
+			if (text && !this._cardRunStarts.has(key)) {
+				if (promptStatusText?.textContent?.startsWith('Executed: ')) {
+					promptStatusText.textContent = 'Executed';
+				}
+				if (browserFetchStatus?.textContent?.startsWith('Last fetched: ')) {
+					browserFetchStatus.textContent = 'Fetched';
+				}
+			}
+		}
+	}
+
+	/** The card runs from now on (or from `startedAt`): "Started: ...". */
+	private _startCardRunTimes(card: HTMLElement, startedAt = new Date().toISOString()): void {
+		this._cardRunStarts.set(this._runTimesKey(card), startedAt);
+		this._showCardRunTimes(card);
+	}
+
+	/** The run is over: with `times` they are the card's times now, without (it did not run) the ones from before are back. */
+	private _setCardRunTimes(card: HTMLElement, times?: ICardRunTimes): void {
+		const key = this._runTimesKey(card);
+		this._cardRunStarts.delete(key);
+		if (times?.endedAt) {
+			this._cardStepTimes.set(key, times);
+			this._ownRunTimes.delete(key);
+		}
+		this._showCardRunTimes(card);
+	}
+
+	/** The end of an own run of a card that keeps its times in its value: call it before the value is saved. */
+	private _endOwnCardRun(card: HTMLElement): void {
+		const key = this._runTimesKey(card);
+		const startedAt = this._cardRunStarts.get(key);
+		this._cardRunStarts.delete(key);
+		if (startedAt) {
+			this._ownRunTimes.set(key, { startedAt, endedAt: new Date().toISOString() });
+		}
+		this._showCardRunTimes(card);
+	}
+
+	/** OWN_RUN_TIME_KEYS for the value that is saved: of the run on this page, else what the value has. */
+	private _ownRunTimeValues(card: HTMLElement | undefined, fieldKey: string): { runStartedAt?: string; runFinishedAt?: string } {
+		const own = card && this._ownRunTimes.get(this._runTimesKey(card));
+		if (own) {
+			return own.endedAt ? { runStartedAt: own.startedAt, runFinishedAt: own.endedAt } : {};
+		}
+		try {
+			const saved = JSON.parse(this._lastParsedData?.customMetadata?.[fieldKey] || '{}') as { runStartedAt?: unknown; runFinishedAt?: unknown };
+			return typeof saved.runFinishedAt === 'string' ? { ...(typeof saved.runStartedAt === 'string' ? { runStartedAt: saved.runStartedAt } : {}), runFinishedAt: saved.runFinishedAt } : {};
+		} catch {
+			return {};
 		}
 	}
 
 	/** CI-243: a card panel's own run as the ticket's last result (merged into last_run.json) and a one-card Records entry. */
-	private async _recordCardOwnRun(c: { readonly id: string; readonly label: string; readonly type: string }, ok: boolean, durationMs: number | undefined, error: string | undefined): Promise<void> {
+	private async _recordCardOwnRun(c: { readonly id: string; readonly label: string; readonly type: string }, ok: boolean, durationMs: number | undefined, error: string | undefined, times: { readonly startedAt: string; readonly endedAt: string }): Promise<void> {
 		const folder = this._entityUri;
 		if (!folder || this._isPreviewMode) {
 			return;
 		}
-		const now = Date.now();
+		const now = Date.parse(times.endedAt);
 		const card: ITicketLastRunCard = {
 			...(c.id ? { id: c.id } : {}), label: c.label, ...(c.type ? { type: c.type } : {}),
-			status: ok ? 'success' : 'failed', at: new Date(now).toISOString(),
+			status: ok ? 'success' : 'failed', at: times.endedAt, ...times,
 			...(durationMs !== undefined && Number.isFinite(durationMs) ? { durationMs } : {}),
 			...(!ok && error ? { error: error.slice(0, 500) } : {})
 		};
@@ -3906,7 +4028,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 	 * that has a variable: `→ name`, click copies `{name}`, the tooltip lists `{name}`, `TICKET_CONTEXT["<Title>"]` and
 	 * the plain Python variable. Used for Freestyle and template tickets alike (also when nothing can be edited).
 	 */
-	private _addViewModeOutputVariableChips(content: readonly Node[], starts: readonly { fieldId: string; start: number }[], fields: readonly ICustomField[]): void {
+	private _addViewModeOutputVariableChips(content: readonly Node[], starts: readonly { fieldId: string; start: number }[], fields: readonly ICustomField[], values: Readonly<Record<string, unknown>>): void {
 		for (const entry of starts) {
 			const field = fields.find(f => (f.id || '').toLowerCase() === (entry.fieldId || '').toLowerCase());
 			const card = content[entry.start];
@@ -3925,6 +4047,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				chip.classList.add('card-title-output-var-chip');
 				(varSlot ?? controls).appendChild(chip);
 			}
+			this._addCardRunTimes(card, titleRow, varSlot, values);
 			this._addIgnoreErrorParts(card, controls, titleRow, field);
 		}
 	}
@@ -5063,6 +5186,10 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			// UI-263: while a run of this page goes on, its own marks are shown, not those of the run before
 			const marksBefore = this._stepMarks;
 			this._stepMarks = this._liveRunMarks ? [] : stepMarks;
+			this._cardStepTimes = new Map((stepMarks ?? []).filter(m => m.endedAt).map(m => [(m.fieldId || m.fieldLabel).toLowerCase(), { startedAt: m.startedAt, endedAt: m.endedAt, durationMs: m.durationMs }]));
+			if (!this._liveRunMarks) {
+				this._ownRunTimes.clear(); // (the values have them now)
+			}
 			this._shownFiles = shownFiles;
 
 			// 3. Render directly into this._container as native high-performance DOM. UI-264: a page that shows this ticket
@@ -5192,6 +5319,8 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			this._syncButtonGroupDecisionState();
 			this._renderBrowserCredentialNames();
 			this._liveRunMarks?.forEach(show => show());
+			// CI-357: cards that were not drawn anew: only the words of this line
+			this._pageCards().forEach(card => this._showCardRunTimes(card));
 			this._applyAttachmentTamperMarks();
 			this._checkAttachmentIntegrity(this._entityUri, loadSeq);
 			this._templateCompareUndo = undefined;
@@ -9271,6 +9400,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				// CI-74: recorded in last_run.json (information only)
 				runBy: 'User',
 				onStepStart: (info) => {
+					const startedAt = new Date().toISOString();
 					const title = `Running ticket (${info.stepIndex}/${info.totalSteps})...`;
 					liveMarks.set('\0run', () => showRunBtn(title));
 					showRunBtn(title);
@@ -9280,6 +9410,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 						if (cardEl) {
 							cardEl.classList.add('ticket-step-running');
 							this._updateCardStatusBadge(cardEl, 'running', `Running #${info.stepIndex}...`);
+							this._startCardRunTimes(cardEl, startedAt);
 						}
 					});
 					this._findCardElementForStep(info.fieldId, info.fieldLabel, info.fieldType)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -9302,6 +9433,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 						const cardEl = this._findCardElementForStep(stepRes.fieldId, stepRes.fieldLabel, stepRes.fieldType);
 						if (cardEl) {
 							cardEl.classList.remove('ticket-step-running');
+							this._setCardRunTimes(cardEl, { startedAt: stepRes.startedAt, endedAt: stepRes.endedAt });
 							if (stepRes.failureIgnored) {
 								// CI-71: failed, "Ignore error" on: amber badge, the run went on
 								cardEl.classList.add('ticket-step-ignored');
@@ -9332,6 +9464,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				}
 			});
 
+			this._cardRunStarts.clear();
 			this._lastExecutionStepResults = result.stepResults;
 			this._lastExecutionRunAt = (await this._readLastRunRecord())?.at;
 
@@ -9372,6 +9505,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 				}
 			}
 		} catch (err) {
+			this._cardRunStarts.clear();
 			this._liveRunMarks = undefined;
 			await this._resolvePathsAndLoadData();
 			this._notificationService.warn(`Ticket '${ticketId}' execution completed with errors: ${(err as Error | undefined)?.message || err}`);
@@ -12134,9 +12268,10 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			statusEl.textContent = 'Fetching webpage content...';
 			statusEl.style.color = '#38bdf8';
 		}
+		this._startCardRunTimes(card);
 
 		try {
-			const fetched = await this._fetchUrlContent(finalUrl, mask, resolved.headers);
+			const fetched = await this._fetchUrlContent(finalUrl, mask, resolved.headers).finally(() => this._endOwnCardRun(card));
 			const result = { ...fetched, content: vaultCreds.resolver.mask(fetched.content) };
 			if (result.isAuthRequired) {
 				throw new Error(result.rawError || 'Authentication Required');
@@ -12150,7 +12285,7 @@ export class EntityDetailEditor extends EditorPane implements IKeptPage {
 			const charCount = result.content.length;
 			const timestamp = new Date().toLocaleTimeString();
 			if (statusEl) {
-				statusEl.textContent = `Fetched at ${timestamp} (${charCount} chars)`;
+				statusEl.textContent = `Fetched (${charCount} chars)`;
 				statusEl.style.color = '#34d399';
 			}
 			await this._saveBrowserPrimitiveData(fieldKey, url, result.content, `${new Date().toLocaleDateString()} ${timestamp}`);
@@ -12329,7 +12464,8 @@ ${rawErr}
 			...(Array.isArray(login) ? { loginCredentials: login } : {}),
 			...(Array.isArray(variables) ? { variables } : {}),
 			content,
-			lastFetched
+			lastFetched,
+			...(content ? this._ownRunTimeValues(this._findCard(c => c.getAttribute('data-field-key') === fieldKey), fieldKey) : {})
 		};
 		const updatedCustom = {
 			...(this._lastParsedData?.customMetadata || {}),
@@ -14493,7 +14629,8 @@ ${rawErr}
 			userPromptsLocked,
 			prompt: combinedPrompt,
 			output,
-			lastExecuted
+			lastExecuted,
+			...(output ? this._ownRunTimeValues(card, fieldKey) : {})
 		};
 		// CI-238 (ANYAG-0998): the card's settings are saved where a run reads them (promptCardSettings). A Freestyle
 		// ticket: in its structure (its one set of settings). A template ticket: in the value only when this ticket chose
@@ -14785,6 +14922,7 @@ ${rawErr}
 		const sentSnapshot = this._buildSentPromptSnapshot(card, fieldKey, true);
 		const sentSnapshotJson = JSON.stringify(sentSnapshot);
 		card.setAttribute('data-last-sent-payload', sentSnapshotJson);
+		this._startCardRunTimes(card);
 		// CI-221: a new run starts a new conversation
 		card.removeAttribute('data-prompt-turns');
 		card.removeAttribute('data-prompt-check');
@@ -14818,13 +14956,14 @@ ${rawErr}
 				this._setPromptCardOutput(liveCard, directTableJson, true);
 			}
 			if (liveStatus) {
-				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (rows copied, no model call)`;
+				liveStatus.textContent = `Completed (rows copied, no model call)`;
 				liveStatus.title = tableNote ?? '';
 				liveStatus.style.color = '#34d399';
 			}
 			this._showPromptNote(liveCard, tableNote);
 			liveCard.removeAttribute('data-prompt-turns');
 			liveCard.removeAttribute('data-prompt-check');
+			this._endOwnCardRun(liveCard);
 			await this._savePromptDataFromCard(liveCard, fieldKey, directTableJson, tableNote);
 			await this._autoUpdateOutputPrimitives(directTableJson, fieldKey);
 			await this._promptAfterFirstAnswer(liveCard, fieldKey);
@@ -14880,6 +15019,7 @@ ${rawErr}
 			mainWindow.clearInterval(elapsedTimer);
 
 			const liveCard = this._findLivePromptCard(fieldKey, card);
+			this._endOwnCardRun(liveCard);
 			// CI-196: the model answered: an earlier "rows copied" note no longer applies. CI-197: the memory note does
 			this._showPromptNote(liveCard, memory?.note);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
@@ -14902,7 +15042,7 @@ ${rawErr}
 					this._setPromptCardOutput(liveCard, finalOutText, true);
 				}
 				if (liveStatus) {
-					liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${finalOutText.length.toLocaleString()} chars)`;
+					liveStatus.textContent = `Completed (${finalOutText.length.toLocaleString()} chars)`;
 					liveStatus.style.color = '#34d399';
 				}
 				liveCard.removeAttribute('data-prompt-turns');
@@ -14920,7 +15060,7 @@ ${rawErr}
 						this._setPromptCardOutput(liveCard, fallbackJson, true);
 					}
 					if (liveStatus) {
-						liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${fallbackJson.length.toLocaleString()} chars)`;
+						liveStatus.textContent = `Completed (${fallbackJson.length.toLocaleString()} chars)`;
 						liveStatus.style.color = '#34d399';
 					}
 					await this._savePromptDataFromCard(liveCard, fieldKey, fallbackJson, memory?.note);
@@ -14935,6 +15075,7 @@ ${rawErr}
 
 			const errMsg = (err as Error | undefined)?.message || String(err);
 			const liveCard = this._findLivePromptCard(fieldKey, card);
+			this._endOwnCardRun(liveCard);
 			liveCard.setAttribute('data-last-sent-payload', sentSnapshotJson);
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			const liveOutput = partsOf(liveCard).promptOutputDisplay as HTMLElement | null;
@@ -15039,6 +15180,7 @@ ${rawErr}
 		}
 		const { modelId, providerId, credentialId, thinking } = this._promptCardModel(card);
 		this._inFlightPromptRuns.set(fieldKey, { modelId, startedAt: Date.now() });
+		this._startCardRunTimes(card);
 		this._renderPromptChatInCard(card, message);
 		const status = partsOf(card).promptStatusText as HTMLElement | null;
 		if (status) {
@@ -15066,6 +15208,7 @@ ${rawErr}
 			}
 			const next: IPromptTurn[] = [...turns, { user: message, answer: res.text, at: new Date().toISOString(), ...(by ? { by } : {}) }];
 			liveCard = this._findLivePromptCard(fieldKey, card);
+			this._endOwnCardRun(liveCard);
 			liveCard.setAttribute('data-prompt-turns', JSON.stringify(next));
 			liveCard.removeAttribute('data-prompt-check');
 			const liveRaw = partsOf(liveCard).promptRawOutput as HTMLTextAreaElement | null;
@@ -15075,7 +15218,7 @@ ${rawErr}
 			this._setPromptCardOutput(liveCard, res.text, true);
 			const liveStatus = partsOf(liveCard).promptStatusText as HTMLElement | null;
 			if (liveStatus) {
-				liveStatus.textContent = `Completed at ${new Date().toLocaleTimeString()} (${next.length} turns)`;
+				liveStatus.textContent = `Completed (${next.length} turns)`;
 				liveStatus.style.color = '#34d399';
 			}
 			this._inFlightPromptRuns.delete(fieldKey);
@@ -15097,6 +15240,7 @@ ${rawErr}
 			this._notificationService.error(`The message could not be sent to the AI. Original error: ${errMsg}`);
 		} finally {
 			this._inFlightPromptRuns.delete(fieldKey);
+			this._setCardRunTimes(this._findLivePromptCard(fieldKey, card)); // (not answered: the times of the answer shown)
 			this._renderPromptChatInCard(this._findLivePromptCard(fieldKey, card));
 		}
 		return ok;
@@ -17900,7 +18044,7 @@ ${rawErr}
 				}
 			}
 		}
-		const serialized = JSON.stringify(payload);
+		const serialized = JSON.stringify({ ...payload, ...(payload.sqlOutput ? this._ownRunTimeValues(card, fieldKey) : {}) });
 		card.setAttribute('data-table-json', serialized);
 		const aiBtn = partsOf(card).aiEditBtn as HTMLElement | null;
 		if (aiBtn) {
@@ -18026,6 +18170,7 @@ ${rawErr}
 					this._inlineEditors.add(card);
 				}
 			},
+			sqlRuns: on => on ? this._startCardRunTimes(card) : this._endOwnCardRun(card),
 			redraw: () => {
 				// the card's own value is written first, then only this card is filled again
 				void saved.then(() => {
@@ -21107,6 +21252,7 @@ ${rawErr}
 				const localColsSnapshot = cloneColumnsList(columns);
 
 				const startMs = Date.now();
+				this._startCardRunTimes(card);
 				try {
 					const wsRoot = this._entityUri ? await this._workspacesExplorerService.findWorkspaceRootUri(this._entityUri) : undefined;
 					const res = await runtime.executeSqliteTableOperation({
@@ -21125,6 +21271,7 @@ ${rawErr}
 						return;
 					}
 					const elapsedSec = ((Date.now() - startMs) / 1000).toFixed(1);
+					this._endOwnCardRun(card);
 
 					if (res.success) {
 						if (Array.isArray(res.tables)) {
@@ -21350,6 +21497,7 @@ ${rawErr}
 						this._notificationService.error(`SQL Error: ${res.error || 'Execution failed'}`);
 					}
 				} finally {
+					this._setCardRunTimes(card);
 					runSqlBtn.disabled = false;
 					runSqlBtn.textContent = '\u25B7 Run SQL';
 					testSqlBtn.disabled = false;
@@ -21520,7 +21668,7 @@ ${rawErr}
 				}
 				const data = src.httpResponseData;
 				const body = data !== undefined && data !== null ? (typeof data === 'object' ? JSON.stringify(data, null, 2) : String(data)) : String(src.httpResponseBody ?? '');
-				return { status, statusText: String(src.httpResponseStatusText ?? ''), durationMs: typeof src.httpLastDurationMs === 'number' ? src.httpLastDurationMs : undefined, body, at: src.httpLastExecutionTime ? String(src.httpLastExecutionTime) : undefined };
+				return { status, statusText: String(src.httpResponseStatusText ?? ''), durationMs: typeof src.httpLastDurationMs === 'number' ? src.httpLastDurationMs : undefined, body, at: src.httpLastExecutionTime && (this._isPreviewMode || savedCardRun('http_request', src)?.at === undefined) ? String(src.httpLastExecutionTime) : undefined };
 			};
 			// UI-80: "Request" section (the editor; the response is its Response tab), the "Output" section (status, copy / clear)
 			const requestSection = append(mount, accSection('http-card-section', ...accSectionHeader('Request')));
@@ -21563,6 +21711,7 @@ ${rawErr}
 					}
 					if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; }
 					editor.setSending(true);
+					this._startCardRunTimes(card);
 					editor.showResponse(responseOf(), true, true);
 					try {
 						const field: IRuntimeCustomField = { ...(schemaField ?? {}), ...current, id: fieldId || fieldKey, label: fieldKey, type: 'http_request' };
@@ -21572,7 +21721,7 @@ ${rawErr}
 						stored.httpResponseHeaders = res.headers;
 						stored.httpResponseBody = res.rawText;
 						stored.httpResponseData = res.data;
-						stored.httpLastExecutionTime = new Date().toLocaleString();
+						stored.httpLastExecutionTime = new Date().toISOString();
 						stored.httpLastDurationMs = res.durationMs;
 						persist();
 						this._markCardOwnRun(card, !res.error && res.status >= 200 && res.status < 400, res.durationMs, res.error || (res.status >= 400 ? `HTTP ${res.status}` : undefined));
@@ -21580,6 +21729,7 @@ ${rawErr}
 						syncSummary();
 					} finally {
 						editor.setSending(false);
+						this._setCardRunTimes(card);
 					}
 				}
 			});
@@ -22114,6 +22264,7 @@ ${rawErr}
 				showResult();
 			}));
 			const showResult = (running = false) => renderShellResultView(resultMount, lastResult, {
+				timesShown: !this._isPreviewMode,
 				running,
 				emptyText: 'Not run yet. Click Run, or run the ticket.',
 				onCopy: text => {
@@ -22143,6 +22294,7 @@ ${rawErr}
 						return;
 					}
 					showResult(true);
+					this._startCardRunTimes(card);
 					const wsRootUri = this._entityUri ? await this._workspacesExplorerService?.findWorkspaceRootUri(this._entityUri) : undefined;
 					const wsFolder = this._entityUri ? this._workspaceContextService.getWorkspaceFolder(this._entityUri) : undefined;
 					const baseUri = wsRootUri || wsFolder?.uri;
@@ -22160,6 +22312,7 @@ ${rawErr}
 					}
 				} finally {
 					runBtn.disabled = false;
+					this._setCardRunTimes(card);
 				}
 			};
 		}
@@ -22486,6 +22639,7 @@ ${rawErr}
 				showResult();
 			}));
 			const showResult = (running = false) => renderGitResultView(resultMount, lastResult, {
+				timesShown: !this._isPreviewMode,
 				running,
 				emptyText: 'Not run yet. Click Run, or run the ticket.',
 				onCopy: text => {
@@ -22508,6 +22662,7 @@ ${rawErr}
 				if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; }
 				runBtn.disabled = true;
 				showResult(true);
+				this._startCardRunTimes(card);
 				try {
 					const wsRootUri = this._entityUri ? await this._workspacesExplorerService?.findWorkspaceRootUri(this._entityUri) : undefined;
 					const wsFolder = this._entityUri ? this._workspaceContextService.getWorkspaceFolder(this._entityUri) : undefined;
@@ -22523,6 +22678,7 @@ ${rawErr}
 						this._notificationService.warn(`git ${lastResult.gitCommand} failed: ${lastResult.error || `exit code ${lastResult.exitCode}`}`);
 					}
 				} finally {
+					this._setCardRunTimes(card);
 					runBtn.disabled = false;
 				}
 			};
@@ -23305,6 +23461,7 @@ ${rawErr}
 				let liveTranscript = getExistingCleanTerminalTranscript();
 
 				setButtonsRunningState(true, targetRowIdx, mode);
+				this._startCardRunTimes(card);
 				sshOutStatusBadge.style.display = 'inline-block';
 				sshOutStatusBadge.textContent = `Running 0/${totalCmdCount}...`;
 				paintOutStatus('busy');
@@ -23408,6 +23565,7 @@ ${rawErr}
 					persistState(true);
 				} finally {
 					setButtonsRunningState(false);
+					this._setCardRunTimes(card);
 				}
 			};
 
@@ -24413,6 +24571,7 @@ ${rawErr}
 			}
 
 			const externalScripts = this._getCardExternalScripts(card);
+			this._startCardRunTimes(card);
 			const res = await runtimeService.executePythonScript(
 				workspaceUri,
 				effectiveEntityUri,
@@ -24497,6 +24656,7 @@ ${rawErr}
 			}
 			this._notificationService.error(`Python execution error: ${(err as Error).message || String(err)}`);
 		} finally {
+			this._setCardRunTimes(card);
 			if (runBtn) {
 				runBtn.removeAttribute('disabled');
 				runBtn.style.opacity = '1';
@@ -27135,7 +27295,7 @@ ${rawErr}
 
 					// CI-68: one record of the card's latest run drives the exit code badge, the status pill and later saves
 					const pythonRun: IPythonRunInfo = readPythonRunInfo({ exitCode, durationMs, lastExecuted: lastExecutedText });
-					const pythonRunPill = pythonRunStatus(pythonRun);
+					const pythonRunPill = pythonRunStatus(pythonRun, this._isPreviewMode);
 					const statusTag = pythonRunPill.text;
 					const pythonExitBadgeEl = $('span.python-exit-badge', { style: 'font-size: 10px; padding: 1px 6px; border-radius: 3px;' });
 					applyPythonExitBadge(pythonExitBadgeEl, pythonRun.exitCode);
@@ -28975,7 +29135,7 @@ ${rawErr}
 		// UI-80 (group B): these cards get the shared card chrome before the chips / "Ignore errors" parts are added
 		this._accAdoptCards(customFieldsContent);
 		this._addDeletedComponentNotices(customFieldsContent);
-		this._addViewModeOutputVariableChips(customFieldsContent, componentCardStarts, customModule?.fields ?? []);
+		this._addViewModeOutputVariableChips(customFieldsContent, componentCardStarts, customModule?.fields ?? [], data.customMetadata || {});
 		this._addTypeGuessedChips(customFieldsContent, typeGuessedCardStarts);
 		if (!wfNode) {
 			this._addUndefinedVariableWarnings(customFieldsContent, componentCardStarts, customModule?.fields ?? [], data.customMetadata || {});

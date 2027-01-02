@@ -50,7 +50,7 @@ import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { parseThinkingStrength } from '../../aiAgent/common/thinkingLevels.js';
 import { thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { promptThinkingTarget } from '../common/promptCardSettings.js';
-import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accShortenedHint, accToggle, accToggleRow, setShortenedHint, setShortenedText } from './componentCardStyles.js';
+import { ACC_HIDDEN_CLASS, accButton, accField, accSelectWrap, accIconButton, accOutputPlaceholder, accPanel, accPill, accSectionHeader, accShortenedHint, accToggle, accToggleRow, renderRunTimes, setRunTimes, setShortenedHint, setShortenedText } from './componentCardStyles.js';
 import { FULL_COPY_HINT, pickFullText, shortenForDisplay } from '../common/fullCopyText.js';
 import { accAdoptMarkSettingsCard, accAdoptSettingsCard } from './componentCardAdopt.js';
 import { PROMPT_TEST_OUTPUT_PLACEHOLDER } from '../common/aiPromptDisplay.js';
@@ -117,6 +117,8 @@ import { ISkillsService } from '../../skills/common/skillsService.js';
 import { skillPlaceOfNode } from '../../skills/common/skillText.js';
 import { aiAgentRunOfNode, fullAiAgentRunForNode, isNodeFullRunFile, OUTPUT_EMPTY_HINTS } from '../../aiAgent/common/aiAgentOutput.js';
 import { buildComponentOutputModel } from '../common/componentOutputModel.js';
+import { cardRunTimesText, nodeRunStatus, nodeRunTimesText, runTimesPlaceOf } from '../common/cardRunTimes.js';
+import { cardRunTimesOf } from '../../workspacesExplorer/common/cardRunMarks.js';
 import { renderComponentOutputView } from './componentOutputView.js';
 import { IOutputFormatHost, OutputFormatHost, OutputFormatView } from './outputFormatView.js';
 import { renderUndefinedVariablesWarning } from './undefinedVariablesWarning.js';
@@ -176,6 +178,7 @@ interface ICustomFieldRuntimeState {
 	lastExecutionExitCode?: number;
 	/** CI-168: an AI Agent node's last run record. */
 	lastAiAgentRun?: unknown;
+	lastStartedAt?: string;
 	lastExecutedAt?: string;
 	lastQueryRows?: Record<string, unknown>[];
 	previousLabels?: string[];
@@ -282,6 +285,11 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	private _persistBlocked = false;
 	private _renderCleanupFns: Array<() => void> = [];
 	private _inputDraftSub?: { dispose(): void };
+	private _componentStartSub?: { dispose(): void };
+	/** CI-357: field id -> the line "Started: ... · Finished: ..." of its card (workflow node settings) */
+	private readonly _runTimesLines = new Map<string, HTMLElement>();
+	/** The fields whose Test / Send / Run was started here and goes on */
+	private readonly _runsFromHere = new Set<string>();
 	private _currentScrollKey: string = '';
 	private _isRestoringScroll: boolean = false;
 	private _userHasScrolledSinceRender: boolean = false;
@@ -521,6 +529,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	override async setInput(input: CustomModuleSchemaEditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		this._inputDraftSub?.dispose();
 		this._inputDraftSub = undefined;
+		this._componentStartSub?.dispose();
+		this._componentStartSub = undefined;
 		await super.setInput(input, options, context, token);
 		this._inputDraftSub = input.onDidUpdateExternalDraft(async (focusFieldId) => {
 			if (!focusFieldId && this._takeHostChanges(input)) {
@@ -531,7 +541,50 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			}
 			await this._loadAndRender(input, focusFieldId);
 		});
+		// CI-357: the workflow run started a component of this node. Only the words of that card's line with the times change
+		// (the end of its run comes with the new result, as before).
+		this._componentStartSub = input.onDidStartComponent(({ id, startedAt }) => {
+			const field = this._activeModule?.fields?.find(f => f.id === id);
+			if (field) {
+				(field as IRuntimeCustomField).lastStartedAt = startedAt;
+				this._showNodeRunTimes(field);
+			}
+		});
 		await this._loadAndRender(input, input.focusFieldId);
+	}
+
+	/** CI-357: when the card's last run started and finished; '' when it is not known. */
+	private _nodeRunTimes(field: ICustomField): string {
+		return nodeRunTimesText(field as IRuntimeCustomField) || cardRunTimesText(cardRunTimesOf(undefined, field.type, field));
+	}
+
+	private _showNodeRunTimes(field: ICustomField): void {
+		const line = this._runTimesLines.get(field.id);
+		if (line) {
+			setRunTimes(line, this._nodeRunTimes(field));
+		}
+	}
+
+	private _nodeRunStatusText(field: ICustomField, exitCode = false): string {
+		return nodeRunStatus(field as IRuntimeCustomField, { hasLine: this._runTimesLines.has(field.id), exitCode })?.text ?? '';
+	}
+
+	/** A card of a node (it has the line) is run from its settings: the start now, the end with `_nodeRunOver` (once per run). */
+	private _nodeRunStarted(field: ICustomField): void {
+		if (this._runTimesLines.has(field.id)) {
+			this._runsFromHere.add(field.id);
+			(field as IRuntimeCustomField).lastStartedAt = new Date().toISOString();
+			this._showNodeRunTimes(field);
+		}
+	}
+
+	private _nodeRunOver(field: ICustomField): void {
+		if (this._runsFromHere.delete(field.id)) {
+			const run = field as IRuntimeCustomField;
+			run.lastExecutedAt = new Date().toISOString();
+			run.lastExecutionDurationMs = Date.parse(run.lastExecutedAt) - Date.parse(run.lastStartedAt ?? run.lastExecutedAt);
+			this._showNodeRunTimes(field);
+		}
 	}
 
 	/** UI-77: a component's guide opens as its detail editor tab (one tab per component type / class). */
@@ -570,7 +623,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			return { title: '', className: 'acc-settings-extra' };
 		};
 		for (const child of Array.from(fieldCard.children)) {
-			if (!isHTMLElement(child) || child.classList.contains('acc-panel') || child.classList.contains(ACC_HIDDEN_CLASS) || child.classList.contains('card-header') || child.style.display === 'none') {
+			if (!isHTMLElement(child) || child.classList.contains('acc-panel') || child.classList.contains(ACC_HIDDEN_CLASS) || child.classList.contains('card-header') || child.classList.contains('acc-run-times') || child.style.display === 'none') {
 				continue;
 			}
 			const section = sectionOf(child);
@@ -675,6 +728,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 	override clearInput(): void {
 		this._inputDraftSub?.dispose();
 		this._inputDraftSub = undefined;
+		this._componentStartSub?.dispose();
+		this._componentStartSub = undefined;
 		this._saveCurrentScrollPosition();
 		this._disposeRenderCleanupFns();
 		if (lastInteractedSchemaEditor === this) {
@@ -698,6 +753,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		this._quizViews.clear();
 		this._inputDraftSub?.dispose();
 		this._inputDraftSub = undefined;
+		this._componentStartSub?.dispose();
+		this._componentStartSub = undefined;
 		this._disposeRenderCleanupFns();
 		if (lastInteractedSchemaEditor === this) {
 			lastInteractedSchemaEditor = null;
@@ -807,6 +864,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		const workspaceUri = this._workspaceUri || (this.input instanceof CustomModuleSchemaEditorInput ? this.input.workspaceUri : undefined);
 		return {
 			state,
+			sqlRuns: on => on ? this._nodeRunStarted(field) : this._nodeRunOver(field),
 			memory: kept.memory,
 			label: field.label || field.id,
 			baseUri: workspaceUri,
@@ -923,6 +981,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					delete (f as IRuntimeCustomField).lastExecutionOutput;
 					delete (f as IRuntimeCustomField).lastExecutionStatus;
 					delete (f as IRuntimeCustomField).lastExecutionDurationMs;
+					delete (f as IRuntimeCustomField).lastStartedAt;
 					delete (f as IRuntimeCustomField).lastExecutedAt;
 					delete (f as IRuntimeCustomField).lastExecutionExitCode;
 					delete (f as IRuntimeCustomField).lastAiAgentRun;
@@ -2182,6 +2241,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			delete (clonedField as IRuntimeCustomField).lastExecutionOutput;
 			delete (clonedField as IRuntimeCustomField).lastExecutionStatus;
 			delete (clonedField as IRuntimeCustomField).lastExecutionDurationMs;
+			delete (clonedField as IRuntimeCustomField).lastStartedAt;
 			delete (clonedField as IRuntimeCustomField).lastExecutedAt;
 			delete (clonedField as IRuntimeCustomField).lastExecutionExitCode;
 			delete (clonedField as IRuntimeCustomField).lastAiAgentRun;
@@ -2250,6 +2310,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 			delete (newField as IRuntimeCustomField).lastExecutionOutput;
 			delete (newField as IRuntimeCustomField).lastExecutionStatus;
 			delete (newField as IRuntimeCustomField).lastExecutionDurationMs;
+			delete (newField as IRuntimeCustomField).lastStartedAt;
 			delete (newField as IRuntimeCustomField).lastExecutedAt;
 			delete (newField as IRuntimeCustomField).lastExecutionExitCode;
 			delete (newField as IRuntimeCustomField).lastAiAgentRun;
@@ -2724,6 +2785,15 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					}
 				}
 
+				// CI-357: the times of the last run, in a line that keeps its height
+				if (isFlowchartNodeMode && runTimesPlaceOf(field.type) === 'line') {
+					const timesLine = renderRunTimes(this._nodeRunTimes(field));
+					this._runTimesLines.set(field.id, timesLine);
+					cardHeader.after(timesLine);
+				} else {
+					this._runTimesLines.delete(field.id);
+				}
+
 				if (isMandatory) {
 					const lockIcon = append(headerLeft, $('span' + ThemeIcon.asCSSSelector(Codicon.lock), {
 						style: 'font-size: 13px; color: #38bdf8; opacity: 0.85; padding: 2px 4px;'
@@ -3102,6 +3172,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							delete (clonedField as IRuntimeCustomField).lastExecutionOutput;
 							delete (clonedField as IRuntimeCustomField).lastExecutionStatus;
 							delete (clonedField as IRuntimeCustomField).lastExecutionDurationMs;
+							delete (clonedField as IRuntimeCustomField).lastStartedAt;
 							delete (clonedField as IRuntimeCustomField).lastExecutedAt;
 							delete (clonedField as IRuntimeCustomField).lastExecutionExitCode;
 							delete (clonedField as IRuntimeCustomField).lastAiAgentRun;
@@ -4512,10 +4583,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						statusBadge.style.display = 'inline-block';
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							statusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							statusBadge.textContent = this._nodeRunStatusText(field);
 							statusBadge.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							statusBadge.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							statusBadge.textContent = this._nodeRunStatusText(field);
 							statusBadge.style.color = '#f87171';
 						} else if (st === 'skipped') {
 							statusBadge.textContent = 'Skipped (Disabled)';
@@ -4605,6 +4676,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const gitResultMount = append(gitTestPanel, $('div.git-result-mount.acc-result'));
 					const showGitResult = (result: IGitRunResult | undefined, running = false) => renderGitResultView(gitResultMount, result, {
 						running,
+						timesShown: this._runTimesLines.has(field.id) && !!result && result === field.gitLastResult, // (a Test result is not the card's run)
 						emptyText: 'Not run yet.',
 						onCopy: text => {
 							this._clipboardService.writeText(text);
@@ -5033,6 +5105,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const shellResultMount = append(shellTestPanel, $('div.shell-result-mount.acc-result'));
 					const showShellResult = (result: IShellRunResult | undefined, running = false) => renderShellResultView(shellResultMount, result, {
 						running,
+						timesShown: this._runTimesLines.has(field.id) && !!result && result === field.shellLastResult, // (a Test result is not the card's run)
 						emptyText: 'Not run yet.',
 						onCopy: text => {
 							this._clipboardService.writeText(text);
@@ -5402,10 +5475,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const updateParamExecStatus = () => {
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							paramExecStatus.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							paramExecStatus.textContent = this._nodeRunStatusText(field);
 							paramExecStatus.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							paramExecStatus.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							paramExecStatus.textContent = this._nodeRunStatusText(field);
 							paramExecStatus.style.color = '#f87171';
 						} else if (st === 'skipped') {
 							paramExecStatus.textContent = 'Skipped (Disabled)';
@@ -5437,7 +5510,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						delete (field as IRuntimeCustomField).lastExecutionOutput;
 						delete (field as IRuntimeCustomField).lastExecutionStatus;
 						delete (field as IRuntimeCustomField).lastExecutionDurationMs;
+						delete (field as IRuntimeCustomField).lastStartedAt;
 						delete (field as IRuntimeCustomField).lastExecutedAt;
+						this._showNodeRunTimes(field);
 						updateParamExecStatus();
 						paramExecPre.textContent = '[Ready to execute] Resolved input parameter values and types will be recorded here when the workflow or node runs.';
 						this._syncDraft();
@@ -6818,10 +6893,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (field.debugPromptOutput) {
 						this._showPromptOutput(promptOutputDisplay, promptOutputHint, pickFullText(field.debugPromptOutput, (field as IRuntimeCustomField).lastExecutionOutput));
 						if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
-							promptStatusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							promptStatusBadge.textContent = this._nodeRunStatusText(field);
 							promptStatusBadge.style.color = '#4ade80';
 						} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'failed') {
-							promptStatusBadge.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							promptStatusBadge.textContent = this._nodeRunStatusText(field);
 							promptStatusBadge.style.color = '#f87171';
 						} else {
 							promptStatusBadge.textContent = 'Saved Preview';
@@ -8036,7 +8111,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							delete (field as IRuntimeCustomField).lastExecutionLog;
 							delete (field as IRuntimeCustomField).lastExecutionStatus;
 							delete (field as IRuntimeCustomField).lastExecutionDurationMs;
+							delete (field as IRuntimeCustomField).lastStartedAt;
 							delete (field as IRuntimeCustomField).lastExecutedAt;
+							this._showNodeRunTimes(field);
 							this._syncDraft();
 							renderCanvas();
 							this.notificationService.status(`Refreshed Sub-Workflow '${fresh.name}' (${fresh.inputs.length} in · ${fresh.outputs.length} out).`, { hideAfter: 3000 });
@@ -10228,10 +10305,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const updateOutExecStatus = () => {
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							outExecStatus.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							outExecStatus.textContent = this._nodeRunStatusText(field);
 							outExecStatus.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							outExecStatus.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							outExecStatus.textContent = this._nodeRunStatusText(field);
 							outExecStatus.style.color = '#f87171';
 						} else {
 							outExecStatus.textContent = '[Ready to execute]';
@@ -10260,7 +10337,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						delete (field as IRuntimeCustomField).lastExecutionOutput;
 						delete (field as IRuntimeCustomField).lastExecutionStatus;
 						delete (field as IRuntimeCustomField).lastExecutionDurationMs;
+						delete (field as IRuntimeCustomField).lastStartedAt;
 						delete (field as IRuntimeCustomField).lastExecutedAt;
+						this._showNodeRunTimes(field);
 						updateOutExecStatus();
 						outExecPre.textContent = '[Ready to execute] Exported output values will be recorded here when the workflow or node runs.';
 						this._syncDraft();
@@ -11156,10 +11235,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const copyLogsCardBtn = append(logsHeaderRight, copyIconButton('acc-icon-btn acc-icon-btn-small', 'Copy the console logs'));
 					copyLogsCardBtn.style.cssText = 'display: inline-flex; align-items: center; padding: 2px 5px; font-size: 10.5px; font-weight: 500; border-radius: 4px; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.06); color: #cbd5e1; cursor: pointer;';
 					if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
-						logsStatusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)} (exit ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 0})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+						logsStatusBadge.textContent = this._nodeRunStatusText(field, true);
 						logsStatusBadge.style.color = '#4ade80';
 					} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'failed') {
-						logsStatusBadge.textContent = `Failed (Exit code: ${(field as IRuntimeCustomField).lastExecutionExitCode ?? 1} | ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+						logsStatusBadge.textContent = this._nodeRunStatusText(field, true);
 						logsStatusBadge.style.color = '#f87171';
 					} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'skipped') {
 						logsStatusBadge.textContent = 'Skipped (Disabled)';
@@ -11362,19 +11441,19 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							}
 
 							const extScripts = Array.isArray(field.externalScripts) ? [...field.externalScripts] : [];
+							this._nodeRunStarted(field);
 							const res = await runtime.executePythonScript(wsUri, wsUri, interpInput.value.trim(), scriptCode, schemaContext, extScripts, undefined, { timeLimitSec: field.pythonTimeoutSec });
 							const durationStr = durationText(res.durationMs);
-							const exitCodeStr = `Exit code: ${res.exitCode}`;
 
-							const nowStr = new Date().toLocaleTimeString();
+							this._nodeRunOver(field);
 							(field as IRuntimeCustomField).lastExecutionStatus = res.success ? 'success' : 'failed';
 							(field as IRuntimeCustomField).lastExecutionDurationMs = res.durationMs;
 							(field as IRuntimeCustomField).lastExecutionExitCode = res.exitCode;
-							(field as IRuntimeCustomField).lastExecutedAt = nowStr;
+							(field as IRuntimeCustomField).lastExecutedAt = new Date().toISOString();
+							(field as IRuntimeCustomField).lastStartedAt = new Date(Date.now() - res.durationMs).toISOString();
+							this._showNodeRunTimes(field);
 
-							logsStatusBadge.textContent = res.success
-								? `Completed in ${durationStr} (exit 0) · ${nowStr}`
-								: `Failed (${exitCodeStr} | ${durationStr}) · ${nowStr}`;
+							logsStatusBadge.textContent = this._nodeRunStatusText(field, true);
 							logsStatusBadge.style.color = res.success ? '#4ade80' : '#f87171';
 
 							logsDisplayBox.textContent = [res.output || (res.success ? '(Script pipeline completed with no stdout/stderr output)' : ''), !res.success && res.error ? res.error : ''].filter(Boolean).join('\n');
@@ -11409,6 +11488,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							logsDisplayBox.textContent = `[Execution error]: ${(err as Error).message || err}`;
 							this.notificationService.error(`Execution error: ${(err as Error).message || err}`);
 						} finally {
+							this._nodeRunOver(field);
 							testRunBtn.removeAttribute('disabled');
 							testRunBtn.style.opacity = '1';
 						}
@@ -11452,7 +11532,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						delete (field as IRuntimeCustomField).lastExecutionStatus;
 						delete (field as IRuntimeCustomField).lastExecutionDurationMs;
 						delete (field as IRuntimeCustomField).lastExecutionExitCode;
+						delete (field as IRuntimeCustomField).lastStartedAt;
 						delete (field as IRuntimeCustomField).lastExecutedAt;
+						this._showNodeRunTimes(field);
 						resultCard.style.display = 'none';
 						this._syncDraft();
 						await this._persistCurrentModule();
@@ -12047,8 +12129,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						if (field.httpLastDurationMs) {
 							append(respHeaderLeft, $('span', { style: 'font-size: 10.5px; opacity: 0.7;' }, durationText(field.httpLastDurationMs)));
 						}
-						if (field.httpLastExecutionTime) {
-							append(respHeaderLeft, $('span', { style: 'font-size: 10px; opacity: 0.5;' }, `${field.httpLastExecutionTime}`));
+						const httpTimes = cardRunTimesText({ endedAt: field.httpLastExecutionTime, durationMs: field.httpLastDurationMs });
+						if (field.httpLastExecutionTime && !(httpTimes && this._runTimesLines.has(field.id))) {
+							append(respHeaderLeft, $('span', { style: 'font-size: 10px; opacity: 0.5;' }, httpTimes || field.httpLastExecutionTime));
 						}
 
 						// Response sub-views selector: Body | Headers | Downstream Variables + Top-Right Copy Button
@@ -12201,6 +12284,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								}
 							}
 
+							this._nodeRunStarted(field);
 							const res = await this._ticketWorkflowRuntimeService.executeHttpRequest(field, liveContext);
 
 							field.httpResponseStatus = res.status;
@@ -12208,7 +12292,8 @@ export class CustomModuleSchemaEditor extends EditorPane {
 							field.httpResponseHeaders = res.headers;
 							field.httpResponseBody = res.rawText;
 							field.httpResponseData = res.data;
-							field.httpLastExecutionTime = new Date().toLocaleTimeString();
+							this._nodeRunOver(field);
+							field.httpLastExecutionTime = new Date().toISOString();
 							field.httpLastDurationMs = res.durationMs;
 
 							updateStatusPill();
@@ -12228,6 +12313,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						} catch (err) {
 							this.notificationService.error(`HTTP Request Failed: ${(err as Error | undefined)?.message || String(err)}`);
 						} finally {
+							this._nodeRunOver(field);
 							sendBtn.disabled = false;
 							sendBtnLabel.textContent = 'Send Request';
 							clearNode(sendIcon);
@@ -14681,10 +14767,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					if (savedSqlPreviewOutput.trim()) {
 						sqlStatusBadge.style.display = 'inline-block';
 						if ((field as IRuntimeCustomField).lastExecutionStatus === 'success') {
-							sqlStatusBadge.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							sqlStatusBadge.textContent = this._nodeRunStatusText(field);
 							sqlStatusBadge.style.color = '#10b981';
 						} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'failed') {
-							sqlStatusBadge.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							sqlStatusBadge.textContent = this._nodeRunStatusText(field);
 							sqlStatusBadge.style.color = '#f87171';
 						} else if ((field as IRuntimeCustomField).lastExecutionStatus === 'skipped') {
 							sqlStatusBadge.textContent = 'Skipped (Disabled)';
@@ -14788,6 +14874,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						const localColsSnapshot = cloneColumnsList(field.tableColumns);
 
 						const startMs = Date.now();
+						this._nodeRunStarted(field);
 						try {
 							const res = await runtime.executeSqliteTableOperation({
 								workspaceUri: wsUri,
@@ -14798,6 +14885,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 								rows: field.tableRows || [],
 								sqlQuery: cleanedInterpolatedSql || interpolatedSql
 							});
+							this._nodeRunOver(field);
 							if (reqSeq !== schemaLoadSeq) {
 								return;
 							}
@@ -16721,10 +16809,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 					const updateWfExecStatus = () => {
 						const st = (field as IRuntimeCustomField).lastExecutionStatus;
 						if (st === 'success') {
-							wfExecStatus.textContent = `Completed in ${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)}${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							wfExecStatus.textContent = this._nodeRunStatusText(field);
 							wfExecStatus.style.color = '#4ade80';
 						} else if (st === 'failed') {
-							wfExecStatus.textContent = `Failed (${durationText((field as IRuntimeCustomField).lastExecutionDurationMs ?? 0)})${(field as IRuntimeCustomField).lastExecutedAt ? ` · ${(field as IRuntimeCustomField).lastExecutedAt}` : ''}`;
+							wfExecStatus.textContent = this._nodeRunStatusText(field);
 							wfExecStatus.style.color = '#f87171';
 						} else if (st === 'skipped') {
 							wfExecStatus.textContent = 'Skipped (Disabled)';
@@ -16774,13 +16862,16 @@ export class CustomModuleSchemaEditor extends EditorPane {
 										}
 									}
 								}
+								this._nodeRunStarted(field);
 								await this._ticketWorkflowRuntimeService.executeNodeComponent(wsUri, wsUri, field, liveCtx);
+								this._nodeRunOver(field);
 								updateWfExecStatus();
 								renderWfExecPreview();
 								this._syncDraft();
 							} catch (err) {
 								(field as IRuntimeCustomField).lastExecutionStatus = 'failed';
 								(field as IRuntimeCustomField).lastExecutionLog = `[Run Error]: ${(err as Error | undefined)?.message || err}`;
+								this._nodeRunOver(field);
 								updateWfExecStatus();
 								renderWfExecPreview();
 							} finally {
@@ -16840,7 +16931,9 @@ export class CustomModuleSchemaEditor extends EditorPane {
 						delete (field as IRuntimeCustomField).lastExecutionOutput;
 						delete (field as IRuntimeCustomField).lastExecutionStatus;
 						delete (field as IRuntimeCustomField).lastExecutionDurationMs;
+						delete (field as IRuntimeCustomField).lastStartedAt;
 						delete (field as IRuntimeCustomField).lastExecutedAt;
+						this._showNodeRunTimes(field);
 						updateWfExecStatus();
 						renderWfExecPreview();
 						this._syncDraft();
@@ -16852,7 +16945,7 @@ export class CustomModuleSchemaEditor extends EditorPane {
 				if (isFlowchartNodeMode && NODE_SHARED_OUTPUT_TYPES.has(field.type)) {
 					const outPanel = append(fieldCard, accPanel('component-node-output acc-settings-test'));
 					outPanel.setAttribute('data-output-type', field.type);
-					renderComponentOutputView(outPanel, buildComponentOutputModel(field as IRuntimeCustomField, 'node'), {
+					renderComponentOutputView(outPanel, buildComponentOutputModel(field as IRuntimeCustomField, 'node', this._runTimesLines.has(field.id)), {
 						onCopy: text => {
 							this._clipboardService.writeText(text);
 							this.notificationService.status('Copied to clipboard.', { hideAfter: 3000 });
@@ -18186,9 +18279,10 @@ export class CustomModuleSchemaEditor extends EditorPane {
 		statusEl.style.display = 'inline-block';
 		statusEl.textContent = 'Fetching...';
 		statusEl.style.color = '#38bdf8';
+		this._nodeRunStarted(field);
 
 		try {
-			const fetched = await this._fetchUrlContent(finalUrl, mask, resolved.headers);
+			const fetched = await this._fetchUrlContent(finalUrl, mask, resolved.headers).finally(() => this._nodeRunOver(field));
 			const result = { ...fetched, content: vaultCreds.resolver.mask(fetched.content) };
 			if (result.isAuthRequired) {
 				throw new Error(result.rawError || 'Authentication Required');
@@ -18664,6 +18758,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		statusEl.textContent = 'Running...';
 		statusEl.style.color = '#38bdf8';
 		this._showPromptStatusText(outputEl, hintEl, 'Waiting for AI response...');
+		this._nodeRunStarted(field);
 
 		const startTime = Date.now();
 		try {
@@ -18680,6 +18775,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 				if (judged?.copy) {
 					const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 					const note = tableCopyNote(found.ref, found.rows ?? 0, judged.model, judged.reason);
+					this._nodeRunOver(field);
 					field.debugPromptOutput = tableJson;
 					this._showPromptOutput(outputEl, hintEl, tableJson);
 					this._syncDraft();
@@ -18710,6 +18806,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 
 			const promptDefaultModel = getGlobalDefaultModel();
 			const res = await credService.executePrompt(targetModel, interpolatedPrompt, undefined, field.targetProvider || (promptDefaultModel && targetModel === promptDefaultModel.modelId ? promptDefaultModel.providerId : undefined), field.targetCredentialId || undefined, undefined, parseThinkingStrength(field.promptThinking));
+			this._nodeRunOver(field);
 			const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 
 			if (res.success && res.text) {
@@ -18745,6 +18842,7 @@ Check the network connection or click "Open in tab" / "New tab" to inspect the p
 		} catch (err) {
 			const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 			const errMsg = (err as Error | undefined)?.message || String(err);
+			this._nodeRunOver(field);
 			this._showPromptStatusText(outputEl, hintEl, `[Prompt Test Failed]\n${errMsg}`);
 			statusEl.textContent = `Error (${elapsedSec}s)`;
 			statusEl.style.color = '#f87171';

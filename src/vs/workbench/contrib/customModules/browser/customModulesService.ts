@@ -233,6 +233,7 @@ export class CustomModulesService extends Disposable implements ICustomModulesSe
 				delete f.lastExecutionOutput;
 				delete f.lastExecutionStatus;
 				delete f.lastExecutionDurationMs;
+				delete f.lastStartedAt;
 				delete f.lastExecutedAt;
 				delete f.lastExecutionExitCode;
 				delete f.lastAiAgentRun;

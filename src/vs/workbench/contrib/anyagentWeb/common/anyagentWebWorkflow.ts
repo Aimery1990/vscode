@@ -352,7 +352,7 @@ const OUTPUT_MAX = 2000;
 const SETTING_MAX = 300;
 const SETTINGS_MAX = 14;
 /** component keys that are bulky, internal or only meaningful on the computer */
-const SKIP_SETTING = /^(id|type|required|voiceClips|audio.*|.*Uri|.*Path|.*Base64|.*Blob|capsuleWidth|outputVariableManual|lastExecution.*|lastExecutedAt|lastAiAgentRun)$/;
+const SKIP_SETTING = /^(id|type|required|voiceClips|audio.*|.*Uri|.*Path|.*Base64|.*Blob|capsuleWidth|outputVariableManual|lastExecution.*|lastStartedAt|lastExecutedAt|lastAiAgentRun)$/;
 /**
  * UI-159: getWorkflowNode sends the node's texts whole (the web's Copy buttons copy them complete); only a text far
  * longer than any real error, output or log is cut, with a sentence saying so (the relay takes at most 5 MB a message).
@@ -673,6 +673,7 @@ export function workflowNodeForWeb(data: IWebWfData, run: IWorkflowRunInput | un
 			lastExecutionOutput: comp.lastExecutionOutput,
 			lastExecutionLog: has('lastExecutionLog') ? comp.lastExecutionLog : (stepState?.status === 'ignored' && stepState.error ? `[Failed (ignored)]: ${stepState.error}` : undefined),
 			lastExecutionDurationMs: comp.lastExecutionDurationMs ?? (stepState?.startedAt && stepState.completedAt ? stepState.completedAt - stepState.startedAt : undefined),
+			lastStartedAt: comp.lastStartedAt,
 			lastExecutedAt: comp.lastExecutedAt,
 			error: stepState?.status === 'failed' && stepState.error ? stepState.error : undefined
 		}, 'node');

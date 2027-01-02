@@ -84,6 +84,14 @@ export class CustomModuleSchemaEditorInput extends EditorInput {
 	private readonly _onDidUpdateExternalDraft = this._register(new Emitter<string | undefined>());
 	public readonly onDidUpdateExternalDraft = this._onDidUpdateExternalDraft.event;
 
+	private readonly _onDidStartComponent = this._register(new Emitter<{ readonly id: string; readonly startedAt: string }>());
+	/** CI-357: a component of this workflow node starts to run. Its panel changes only the line with the times. */
+	public readonly onDidStartComponent = this._onDidStartComponent.event;
+
+	public notifyComponentStarted(id: string, startedAt: string): void {
+		this._onDidStartComponent.fire({ id, startedAt });
+	}
+
 	private readonly _onDidChangeNodeText = this._register(new Emitter<INodeText>());
 	/** UI-134: the node's text changed on the canvas (panel edit, inline edit, undo, an AI edit). */
 	public readonly onDidChangeNodeText = this._onDidChangeNodeText.event;

@@ -393,6 +393,9 @@ export interface IPrimitiveExecutionStepResult {
 	/** CI-78: why a skipped card did not run, e.g. `disabled`. */
 	skipReason?: string;
 	durationMs: number;
+	/** CI-357: ISO times of this card's own run (not set for a card that was skipped). */
+	startedAt?: string;
+	endedAt?: string;
 	error?: string;
 	/**
 	 * CI-71: the card failed (see `error`) but its "Ignore error" switch is on: `status` is `success` so the run went on
@@ -425,6 +428,8 @@ export interface IRuntimeCustomField extends ICustomField {
 	/** CI-168: an AI Agent node's last run record (shown in the node's component settings). */
 	lastAiAgentRun?: IAiAgentRunRecord;
 	lastExecutedUrl?: string;
+	/** CI-357: ISO times: when the last run of this component started and when it finished. */
+	lastStartedAt?: string;
 	lastExecutedAt?: string;
 	lastQueryRows?: unknown;
 	lastSentPrompt?: unknown;
@@ -2405,7 +2410,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							if (interpolatedUrl) {
 								field.lastResolvedUrl = shownUrl;
 								field.lastExecutedUrl = shownUrl;
-								field.lastExecutedAt = new Date().toLocaleTimeString();
+								field.lastExecutedAt = new Date().toISOString();
 								field.lastExecutionStatus = 'success';
 							}
 
@@ -4039,6 +4044,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							stepDetails = { subWorkflowId: field.subWorkflowId, subWorkflowName: invocation.subWorkflowName, inputs: invocation.resolvedInputs, output: invocation.output, ...(invocation.openWork ? { openWork: invocation.openWork } : {}) };
 							field.lastExecutionStatus = invocation.success ? 'success' : 'failed';
 							field.lastExecutionDurationMs = invocation.durationMs;
+							field.lastExecutedAt = new Date().toISOString();
 							field.lastExecutionOutput = invocation.output;
 							field.lastExecutionLog = invocation.success
 								? `>>> Sub-Workflow '${invocation.subWorkflowName}' completed in ${invocation.durationMs}ms\nInputs: ${JSON.stringify(invocation.resolvedInputs ?? {})}\nOutputs: ${invocation.output === null ? 'None' : JSON.stringify(invocation.output, null, 2)}`
@@ -4140,6 +4146,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						output: stepOutput,
 						status: 'success',
 						durationMs: Date.now() - stepStart,
+						startedAt: new Date(stepStart).toISOString(),
+						endedAt: new Date().toISOString(),
 						details: typesGuessed ? { ...stepDetails, typeGuessed: true } : stepDetails
 					};
 					stepResults.push(successStepRes);
@@ -4176,6 +4184,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 							failureIgnored: true,
 							error: stepError,
 							durationMs: Date.now() - stepStart,
+							startedAt: new Date(stepStart).toISOString(),
+							endedAt: new Date().toISOString(),
 							details: typesGuessed ? { ...stepDetails, typeGuessed: true } : stepDetails
 						};
 						stepResults.push(ignoredStepRes);
@@ -4191,6 +4201,8 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						error: stepError,
 						...(failure.ignoreRefused ? { ignoreRefused: NOT_IGNORED_NOTE } : {}),
 						durationMs: Date.now() - stepStart,
+						startedAt: new Date(stepStart).toISOString(),
+						endedAt: new Date().toISOString(),
 						details: typesGuessed ? { ...stepDetails, typeGuessed: true } : stepDetails
 					};
 					stepResults.push(failedStepRes);
@@ -4564,6 +4576,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			};
 		}
 
+		field.lastStartedAt = new Date(stepStart).toISOString();
 		try {
 			const startEpoch = this._cancelEpoch;
 			const ensureNotCancelled = () => {
@@ -4936,7 +4949,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					if (!sqlRes.success) {
 						field.lastExecutionStatus = 'failed';
 						field.lastExecutionDurationMs = Date.now() - stepStart;
-						field.lastExecutedAt = executedAt;
+						field.lastExecutedAt = new Date().toISOString();
 						return {
 							fieldId: field.id,
 							fieldLabel,
@@ -4962,7 +4975,6 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					if (interpolatedUrl) {
 						field.lastResolvedUrl = shownUrl;
 						field.lastExecutedUrl = shownUrl;
-						field.lastExecutedAt = executedAt;
 					}
 					const maxRetries = (typeof field.browserMaxRetries === 'number' && Number.isFinite(field.browserMaxRetries))
 						? Math.max(0, Math.min(10, Math.floor(field.browserMaxRetries)))
@@ -5182,7 +5194,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 						field.lastExecutionExitCode = batchRes.exitCode;
 						field.lastExecutionStatus = 'failed';
 						field.lastExecutionDurationMs = batchRes.durationMs || (Date.now() - stepStart);
-						field.lastExecutedAt = executedAt;
+						field.lastExecutedAt = new Date().toISOString();
 						return {
 							fieldId: field.id,
 							fieldLabel,
@@ -5214,7 +5226,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					field.lastExecutionExitCode = batchRes.exitCode;
 					field.lastExecutionStatus = 'success';
 					field.lastExecutionDurationMs = batchRes.durationMs || (Date.now() - stepStart);
-					field.lastExecutedAt = executedAt;
+					field.lastExecutedAt = new Date().toISOString();
 					stepDetails = {
 						host: batchRes.host,
 						port: batchRes.port,
@@ -5361,7 +5373,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 					field.httpResponseBody = httpRes.rawText;
 					field.httpResponseData = httpRes.data;
 					field.defaultContent = typeof httpRes.data === 'object' ? JSON.stringify(httpRes.data, null, 2) : (httpRes.rawText || '');
-					field.httpLastExecutionTime = executedAt;
+					field.httpLastExecutionTime = new Date().toISOString();
 					field.httpLastDurationMs = httpRes.durationMs;
 
 					// Pure business output: ONLY the response payload, NEVER transport/HTTP metadata!
@@ -5639,7 +5651,7 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 			const durationMs = Date.now() - stepStart;
 			field.lastExecutionStatus = 'success';
 			field.lastExecutionDurationMs = durationMs;
-			field.lastExecutedAt = executedAt;
+			field.lastExecutedAt = new Date().toISOString();
 
 			return {
 				fieldId: field.id,
@@ -5671,14 +5683,14 @@ export class TicketWorkflowRuntime implements ITicketWorkflowRuntimeService {
 				}
 				field.lastExecutionStatus = 'success';
 				field.lastExecutionDurationMs = durationMs;
-				field.lastExecutedAt = executedAt;
+				field.lastExecutedAt = new Date().toISOString();
 				const ignoredAgentLog = fieldType === 'ai_agent' && typeof field.lastExecutionLog === 'string' && field.lastExecutionLog.startsWith('>>> AI Agent ') ? field.lastExecutionLog : '';
 				field.lastExecutionLog = `[Failed (ignored)]: ${errMsg}${ignoredAgentLog ? `\n${ignoredAgentLog}` : ''}`;
 				return { fieldId: field.id, fieldLabel, fieldType, output: ignoredOutput, status: 'success', failureIgnored: true, error: errMsg, durationMs, details: stepDetails };
 			}
 			field.lastExecutionStatus = 'failed';
 			field.lastExecutionDurationMs = durationMs;
-			field.lastExecutedAt = executedAt;
+			field.lastExecutedAt = new Date().toISOString();
 			// CI-168: an AI Agent keeps its step log below the error
 			const agentLog = fieldType === 'ai_agent' && typeof field.lastExecutionLog === 'string' && field.lastExecutionLog.startsWith('>>> AI Agent ') ? field.lastExecutionLog : '';
 			field.lastExecutionLog = `[Execution Error]: ${errMsg}${agentLog ? `\n${agentLog}` : ''}`;

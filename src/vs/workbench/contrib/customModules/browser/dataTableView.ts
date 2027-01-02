@@ -88,6 +88,8 @@ export interface IDataTableHost {
 	referenceTokens(): readonly string[];
 	/** `sql` with its {references} filled in. */
 	resolveReferences(sql: string): string | Promise<string>;
+	/** CI-357: the SQL statement starts to run / is done (the card shows the times of this run). */
+	sqlRuns?(on: boolean): void;
 	/** Row changes not saved yet: the page must not redraw the card. */
 	setUnsaved(unsaved: boolean): void;
 	/** The database or the number of tables changed: draw the card's content again (this view or the SQLite view). */
@@ -456,7 +458,8 @@ export class DataTableView {
 		this.busy = false;
 		const since = Date.now();
 		DataTableView.status(this.sqlStatus, 'Running...');
-		const res = await this.host.operate({ action: 'query', tableName: this.state.tables[0]?.name ?? '', sqlQuery: sql }, 'Run SQL statement');
+		this.host.sqlRuns?.(true);
+		const res = await this.host.operate({ action: 'query', tableName: this.state.tables[0]?.name ?? '', sqlQuery: sql }, 'Run SQL statement').finally(() => this.host.sqlRuns?.(false));
 		if (!this.isLast(mine, this.dataRequest)) {
 			return;
 		}

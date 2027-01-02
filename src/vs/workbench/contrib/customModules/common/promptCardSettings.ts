@@ -30,7 +30,7 @@ export const PROMPT_TARGET_VALUE_KEYS = ['targetProvider', 'targetModel', 'targe
 export const PROMPT_PRE_INJECTED_VALUE_KEYS = ['preInjectedPrompt', 'preInjectedCustomized'] as const;
 
 /** What a run writes into the card's value (its result); everything else in the value is kept as it is. */
-export const PROMPT_RUN_VALUE_KEYS = ['output', 'note', 'turns', 'check', 'interpolatedPrompt', 'prompt', 'lastExecuted', 'executedAt', 'lastSentPayload'] as const;
+export const PROMPT_RUN_VALUE_KEYS = ['output', 'note', 'turns', 'check', 'interpolatedPrompt', 'prompt', 'lastExecuted', 'executedAt', 'lastSentPayload', 'runStartedAt', 'runFinishedAt'] as const;
 
 /** The card's settings (a template's card or a Freestyle structure's). */
 export interface IPromptCardSource {

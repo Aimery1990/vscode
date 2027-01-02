@@ -17,7 +17,7 @@ import { hasOutgoingLink, isMarkerNode, pickEntryNode } from '../common/workflow
 import { linkConditionRunError } from '../common/workflowLinkCondition.js';
 import { isFailLinkLabel } from '../common/workflowAiCanvas.js';
 import { ICustomField, ICustomModule, IEntityPersistenceService, generateSmartPythonVarName, normalizeLegacyFieldTypes, normalizeHttpTicketValue, isHttpTicketValue, isSshTicketValue, sshTicketValueOutputText } from '../../entityPersistence/common/entityPersistence.js';
-import { IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
+import { INodeComponentStart, IWorkflowExecutionService, IWorkflowResumeOptions, IWorkflowResumeOutcome, IWorkflowStopOutcome, IWorkflowDisplayCard, IWorkflowDisplayOutputItem, ITicketHandleInfo, INotebookCellExecutionResult, ISubWorkflowInvocationRequest, ISubWorkflowInvocationResult } from '../common/workflowExecutionService.js';
 import { ISubWorkflowCallChain, SubWorkflowCallGraphRoot, checkSubWorkflowCall, createSubWorkflowCallChain, describeCallGraphNode, extendSubWorkflowCallChain, findSubWorkflowCallCycle, findTemplateByTicketType, formatSubWorkflowCycleError, subWorkflowCallFrame, withSubWorkflowCallParentRun } from '../common/subWorkflowCallGraph.js';
 import { ICustomModulesService } from '../../customModules/common/customModules.js';
 import { findTicketTypeTemplate } from '../../customModules/common/ticketTypeChoice.js';
@@ -1073,6 +1073,8 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 
 	private readonly _onDidUpdateNodeComponents = new Emitter<{ workflowUri: string; nodeId: string; node: IFlowchartNode }>();
 	readonly onDidUpdateNodeComponents: Event<{ workflowUri: string; nodeId: string; node: IFlowchartNode }> = this._onDidUpdateNodeComponents.event;
+	private readonly _onDidStartNodeComponent = new Emitter<INodeComponentStart>();
+	readonly onDidStartNodeComponent: Event<INodeComponentStart> = this._onDidStartNodeComponent.event;
 	private readonly _onDidRemoveRuns = new Emitter<{ workflowUri: string; runIds?: readonly string[] }>();
 	readonly onDidRemoveRuns: Event<{ workflowUri: string; runIds?: readonly string[] }> = this._onDidRemoveRuns.event;
 
@@ -5079,6 +5081,11 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 					const stepStartMs = Date.now();
 					// UI-126: the capsule shows Running (again, for a retry) and how it ended
 					markStepRunning(state, i, step.id, stepStartMs, stepAttempt);
+					if (stepComp && !stepComp.disabled) {
+						// CI-357: the card shows from now on when this run started
+						stepComp.lastStartedAt = new Date(stepStartMs).toISOString();
+						this._onDidStartNodeComponent.fire({ workflowUri: this._canvasUriOf(run), nodeId: node.id, componentId: stepComp.id, startedAt: stepComp.lastStartedAt });
+					}
 					let stepOutcome: { status: 'success' | 'skipped' | 'ignored'; error?: string; skipReason?: string } = { status: 'success' };
 					this._notifyRunChanged(run);
 					try {
@@ -5372,7 +5379,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						}
 						if (!isDirectComponentStep && stepComp) {
 							const dur = Date.now() - stepStartMs;
-							const ts = new Date().toLocaleTimeString();
+							const ts = new Date().toISOString();
 							let outVal: unknown = undefined;
 							let formattedDisplayLog: string | undefined = undefined;
 							if (stepComp.type === 'display') {
@@ -5439,7 +5446,7 @@ export class WorkflowExecutionService implements IWorkflowExecutionService {
 						if (stepComp) {
 							stepComp.lastExecutionStatus = 'failed';
 							stepComp.lastExecutionDurationMs = Date.now() - stepStartMs;
-							stepComp.lastExecutedAt = new Date().toLocaleTimeString();
+							stepComp.lastExecutedAt = new Date().toISOString();
 							if (!stepComp.lastExecutionLog || !String(stepComp.lastExecutionLog).includes(stepErr?.message || '')) {
 								stepComp.lastExecutionLog = `[Execution Error]: ${stepErr?.message || stepErr}`;
 							}
