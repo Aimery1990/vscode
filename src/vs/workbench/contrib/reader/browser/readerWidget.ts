@@ -828,21 +828,24 @@ export class ReaderWidget extends Disposable {
 	}
 
 	/**
-	 * DEMOW-0159 card 7: the room the two columns of a card share (the card width less the gap between them), never
-	 * below the two least widths side by side, so the two of them always fit.
+	 * DEMOW-0159 card 7: the room the two columns of a card share: the card width less the gap between them, so the two
+	 * columns plus the gap never reach past the card itself (a floor of 200 keeps a card that is still being laid out
+	 * sane; the stacked layout ignores the flex sizes, so its grid decides there).
 	 */
 	private splitRoom(width: number): number {
-		return Math.max(READER_MIN_LEFT_WIDTH + READER_MIN_RIGHT_WIDTH + READER_COLUMN_GAP, width - READER_COLUMN_GAP);
+		return Math.max(width - READER_COLUMN_GAP, 200);
 	}
 
 	/**
 	 * DEMOW-0159 card 7: the width of the left column (the document) at the share of this card and the given card
-	 * width; the right column (the notes and the chat) takes what is left, so the two least widths always hold.
+	 * width; the right column (the notes and the chat) takes what is left, so the two least widths always hold. The
+	 * left is never below 200 and the right never below 260 (the sum of the two plus the gap is the width a card
+	 * stacks below, so at every two-column width both fit inside the card).
 	 */
 	private splitWidthFor(width: number): number {
 		const room = this.splitRoom(width);
 		const left = Math.round(room * this.splitFraction);
-		return Math.min(Math.max(left, READER_MIN_LEFT_WIDTH), room - READER_MIN_RIGHT_WIDTH);
+		return Math.max(READER_MIN_LEFT_WIDTH, Math.min(left, room - READER_MIN_RIGHT_WIDTH));
 	}
 
 	/** DEMOW-0159 card 7: puts the two columns at the share of this card (the left keeps its width, the right takes the
@@ -864,7 +867,7 @@ export class ReaderWidget extends Disposable {
 	 *  widths (200 / 260), so neither column ever disappears, and the share of the card follows the width. */
 	private setSplitFromWidth(leftWidth: number): void {
 		const room = this.splitRoom(this.element.clientWidth);
-		const left = Math.min(Math.max(leftWidth, READER_MIN_LEFT_WIDTH), room - READER_MIN_RIGHT_WIDTH);
+		const left = Math.max(READER_MIN_LEFT_WIDTH, Math.min(leftWidth, room - READER_MIN_RIGHT_WIDTH));
 		this.splitFraction = left / room;
 		this.applySplitLayout(this.element.clientWidth);
 	}

@@ -456,6 +456,45 @@ try {
 		return { right, narrow: { a: narrow.a, b: narrow.b }, wideAgain: { a: wide.a, b: wide.b }, sashBack: wide.a.sashVisible };
 	});
 
+	// --- 7: the card at the narrow widths of the two-column layout: the two columns plus the gap stay inside the card ---
+	// At a column width just above the width the card stacks below (470 = 200 + 260 + 10), the left column, the right
+	// column and their gap must still fit inside the card, so `.reader-widget` shows NO horizontal scrollbar.
+	await rec('split7_cardWidths', async () => {
+		await openCardAndWait(); // alone this step opens the ticket; in a full run it is open already
+		await closePanels();
+		const rows = [];
+		for (const width of [700, 780, 840, 900, 940, 965, 1000, 1200]) {
+			await page.setViewportSize({ width, height: 1000 });
+			await sleep(2200); // the columns re-lay out and the PDF pages re-layout at the new width
+			const row = await page.evaluate(() => {
+				const card = [...document.querySelectorAll('.reader-primitive-card')].find(c => (c.querySelector('.section-title')?.textContent ?? '').includes('Reader A'));
+				const widget = card?.querySelector('.reader-widget');
+				const left = card?.querySelector('.reader-left'), right = card?.querySelector('.reader-right');
+				const w = el => el ? Math.round(el.getBoundingClientRect().width) : 0;
+				return {
+					window: window.innerWidth, card: w(card), columns: w(card?.querySelector('.reader-columns')), left: w(left), right: w(right),
+					widgetClient: widget?.clientWidth ?? 0, widgetScroll: widget?.scrollWidth ?? 0,
+					stacked: !!widget?.classList.contains('reader-stacked'), sashVisible: (() => { const s = card?.querySelector('.reader-columns > .monaco-sash'); return !!s && getComputedStyle(s).display !== 'none' && !!s.offsetParent; })(),
+					pageLabel: card?.querySelector('.reader-doc-toolbar .reader-doc-page-label')?.textContent?.trim() ?? null,
+					pdfPageWidth: w(card?.querySelector('.reader-pdf-page'))
+				};
+			});
+			const fits = row.left + row.right + 10 <= row.card + 1;
+			const noHScroll = row.widgetScroll <= row.widgetClient + 1;
+			const mins = row.stacked || (row.left >= 200 && row.right >= 260);
+			const layout = row.stacked ? !row.sashVisible : (row.sashVisible && fits && noHScroll && mins);
+			rows.push({ ...row, fits, noHScroll, mins, layout });
+			if (width === 965) { await h.shot('split-7-card-965'); }
+		}
+		await page.setViewportSize({ width: 1600, height: 1000 });
+		await sleep(1500);
+		const back = await cardLook('Reader A');
+		await h.shot('split-7b-back-wide');
+		const inBand = rows.filter(r => !r.stacked && r.columns >= 470 && r.columns <= 479).map(r => r.columns);
+		const right = rows.every(r => r.layout) && rows.some(r => r.stacked) && rows.some(r => !r.stacked) && inBand.length > 0;
+		return { right, inBand, rows, back };
+	});
+
 	// the console of this run is READ, not only counted: an error that comes from the files this card changed makes the
 	// acceptance fail. An extension whose own out folder is not built in this source checkout is not this card.
 	await rec('consoleClean', async () => {
