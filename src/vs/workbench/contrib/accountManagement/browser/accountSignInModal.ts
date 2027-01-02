@@ -9,6 +9,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Event } from '../../../../base/common/event.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.js';
+import { SIGNED_IN_DATA_NOTE } from '../../../../platform/anyagentInstallation/common/installation.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
@@ -178,6 +179,12 @@ export class AccountSignInModal extends Disposable {
 		footer.className = 'anyagent-signin-modal-footer';
 		this.setElementHTML(footer, `By continuing, you agree to Any Agent's <span class="link">Terms</span> and <span class="link">Privacy Statement</span>. Any Agent may process data to improve services.`);
 		modal.appendChild(footer);
+
+		// CI-360: what the program reports about itself once someone is signed in
+		const sent = targetDocument.createElement('div');
+		sent.className = 'anyagent-signin-modal-footer';
+		sent.textContent = SIGNED_IN_DATA_NOTE;
+		modal.appendChild(sent);
 
 		overlay.appendChild(modal);
 		if (!isForce) {

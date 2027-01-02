@@ -31,6 +31,7 @@ import './contrib/layout/browser/sessions.layout.contribution.js';
 //#region --- workbench parts
 
 import '../workbench/electron-browser/parts/dialogs/dialog.contribution.js';
+import '../workbench/contrib/anyagentInstallation/electron-browser/anyagentInstallation.contribution.js'; // the About dialog shows the installation
 
 //#endregion
 

@@ -8,6 +8,7 @@ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.j
 import { $, addDisposableListener, append, isHTMLElement, isHTMLInputElement, isHTMLTextAreaElement } from '../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { SIGNED_IN_DATA_NOTE } from '../../../../platform/anyagentInstallation/common/installation.js';
 import { isMacintosh, isNative } from '../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -530,7 +531,7 @@ export class AccountManagementDialog extends Disposable {
 
 		append(list, this.createProviderRow(
 			'Google',
-			'Google Cloud & Any Agent AI OAuth Authentication.',
+			`Google Cloud & Any Agent AI OAuth Authentication. ${SIGNED_IN_DATA_NOTE}`,
 			isGoogleConnected,
 			googleAccount,
 			isGoogleConnected ? 'Sign Out' : 'Sign in with Google',

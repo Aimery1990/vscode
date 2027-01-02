@@ -209,6 +209,18 @@ export class GoogleOAuthService {
 		return response.json();
 	}
 
+	/** CI-360: the daily installation report; true when the server took it. */
+	public async sendInstallation(report: Record<string, string>): Promise<boolean> {
+		const response = await fetch(`${this.config.tokenServerUrl}/api/installations`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(report),
+			signal: AbortSignal.timeout(30_000)
+		});
+		await response.body?.cancel();
+		return response.ok;
+	}
+
 	private async exchangeCodeForToken(code: string, codeVerifier: string, redirectUri: string, scopes: string[]): Promise<GoogleOAuthSession> {
 		if (!this.config.clientId) {
 			throw new Error(GoogleOAuthService.NOT_SET_UP_MESSAGE);

@@ -151,6 +151,8 @@ import ErrorTelemetry from '../../platform/telemetry/electron-main/errorTelemetr
 import { IRequestService } from '../../platform/request/common/request.js';
 import { ElectronRequestChannel } from '../../platform/request/electron-main/requestChannel.js';
 import { AnyAgentWebMainService } from '../../platform/anyagentWeb/electron-main/anyagentWebMainService.js';
+import { AnyAgentInstallationMainService } from '../../platform/anyagentInstallation/electron-main/installationMainService.js';
+import { ANYAGENT_INSTALLATION_CHANNEL } from '../../platform/anyagentInstallation/common/installation.js';
 import { ANYAGENT_WEB_CHANNEL } from '../../platform/anyagentWeb/common/anyagentWeb.js';
 import { ANYAGENT_MCP_SERVER_CHANNEL } from '../../platform/anyagentMcpServer/common/anyagentMcpServer.js';
 import { AnyAgentMcpServerMain } from '../../platform/anyagentMcpServer/node/anyagentMcpServerMain.js';
@@ -1432,8 +1434,12 @@ export class CodeApplication extends Disposable {
 		const requestServiceChannel = new ElectronRequestChannel(accessor.get(IRequestService));
 		mainProcessElectronServer.registerChannel('request', requestServiceChannel);
 
+		// CI-360: the number and version of this installation, one for all windows and profiles
+		const anyagentInstallation = new AnyAgentInstallationMainService(this.stateService, this.productService);
+		mainProcessElectronServer.registerChannel(ANYAGENT_INSTALLATION_CHANNEL, ProxyChannel.fromService(anyagentInstallation, disposables));
+
 		// AnyAgent Web (ANYAG-0573): the connection to the website lives here, shared by all windows
-		const anyagentWebService = disposables.add(new AnyAgentWebMainService(this.logService));
+		const anyagentWebService = disposables.add(new AnyAgentWebMainService(anyagentInstallation.installationId, this.logService));
 		mainProcessElectronServer.registerChannel(ANYAGENT_WEB_CHANNEL, ProxyChannel.fromService(anyagentWebService, disposables));
 
 		// CI-312: AnyAgent as an MCP server for the user's AI apps: one socket, shared by all windows

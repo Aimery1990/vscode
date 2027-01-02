@@ -40,6 +40,13 @@ export class GoogleAuthenticationProvider implements vscode.AuthenticationProvid
 		}
 	}
 
+	/** CI-360: a Google ID token of this signed-in account that is still valid, or undefined. */
+	public async freshIdToken(accountId: string): Promise<string | undefined> {
+		const stored = (await this.oauthService.getStoredSessions()).find(s => s.account.id === accountId);
+		const session = stored && await this.renewIfExpired(stored);
+		return session && session.expiresAt > Date.now() + 60_000 ? session.idToken : undefined;
+	}
+
 	public async createSession(scopes: readonly string[]): Promise<vscode.AuthenticationSession> {
 		try {
 			const session = await this.oauthService.login(scopes ? [...scopes] : undefined);
