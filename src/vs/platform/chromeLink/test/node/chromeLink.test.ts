@@ -58,7 +58,7 @@ import { readNativeMessages, writeNativeMessage } from '../../node/nativeMessage
 		writeNativeMessage({ write: (b: Buffer) => { all.push(b); return true; } } as unknown as NodeJS.WritableStream, small);
 		for (const byte of Buffer.concat([...all, ...all])) { stream.write(Buffer.from([byte])); }
 		await until('two', () => got.length === 2);
-		assert.deepStrictEqual(got, [small, small]);
+		assert.deepStrictEqual([...got], [small, small]);
 
 		got.length = 0;
 		const big = { cdp: { text: '"\\\u4e2d\ud83d\ude00'.repeat(200_000) } };
