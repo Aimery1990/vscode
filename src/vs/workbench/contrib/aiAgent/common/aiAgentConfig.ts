@@ -150,7 +150,7 @@ export const AI_AGENT_RUN_KEYS = ['output', 'trace', 'usage', 'stopReason', 'not
  * to it. (A key of the record that is in neither list is a compile error.)
  */
 export const AI_AGENT_OTHER_RUN_KEYS: readonly string[] = Object.keys({
-	usedSettings: true, goalNotReached: true, fullRun: true, trimmed: true, progress: true, round: true, allRounds: true, whatWasDone: true, wrappedUp: true, intent: true, job: true, protectedLeftOut: true, otherProblems: true
+	usedSettings: true, goalNotReached: true, fullRun: true, trimmed: true, progress: true, round: true, allRounds: true, whatWasDone: true, wrappedUp: true, intent: true, job: true, protectedLeftOut: true, otherProblems: true, startedAt: true
 } satisfies Record<Exclude<keyof IAiAgentRunRecord, typeof AI_AGENT_RUN_KEYS[number]>, true>);
 
 export interface IAiAgentConfig {
@@ -536,6 +536,8 @@ export interface IAiAgentRunRecord {
 	readonly stopReason: AgentStopReason;
 	readonly notices: readonly string[];
 	readonly lastExecuted: string;
+	/** CI-357: when this run began (`lastExecuted`: when it ended). Missing in older records: see runStartAndEnd. */
+	readonly startedAt?: string;
 	readonly steps: number;
 	readonly toolCalls: number;
 	readonly durationMs: number;
@@ -1320,6 +1322,7 @@ export function pickAiAgentRunRecord(value: unknown): IAiAgentRunRecord | undefi
 		stopReason: obj.stopReason as AgentStopReason,
 		notices: Array.isArray(obj.notices) ? obj.notices.map(String) : [],
 		lastExecuted: String(obj.lastExecuted ?? ''),
+		...(typeof obj.startedAt === 'string' && obj.startedAt ? { startedAt: obj.startedAt } : {}),
 		steps: num(obj.steps) ?? 0,
 		toolCalls: num(obj.toolCalls) ?? 0,
 		durationMs: num(obj.durationMs) ?? 0,
@@ -1373,6 +1376,23 @@ export function formatRunStatusLine(info: { step: number; maxSteps?: number; too
 	// (UI-235: "Step 0 · 0 tool calls" says nothing to anybody)
 	const steps = info.step || info.toolCalls || info.earlierSteps ? `Step ${info.step}${info.maxSteps ? ` of ${info.maxSteps}` : ''}${allRoundsSteps(info.step, info.earlierSteps)} · ${info.toolCalls} tool call${info.toolCalls === 1 ? '' : 's'}${thisRoundCalls(info.earlierSteps)} · ` : '';
 	return `${steps}${durationText(Math.round(info.durationMs / 1000) * 1000)}${steps || info.tokens ? ` · ${formatTokens(info.tokens)} tokens` : ''}`;
+}
+
+/** "2026-12-13 23:40:12" (local time) of an ISO time; the text as it is when it is not a time. */
+export function formatRunTime(iso: string): string {
+	const d = new Date(iso);
+	if (!iso || isNaN(d.getTime())) {
+		return iso;
+	}
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+/** CI-357: "Started: 2026-12-13 23:40:12 · Finished: 2026-12-13 23:52:03". An older record has only its end and how long it took. */
+export function runStartAndEnd(rec: Pick<IAiAgentRunRecord, 'startedAt' | 'lastExecuted' | 'durationMs'>): string {
+	const end = Date.parse(rec.lastExecuted);
+	const start = rec.startedAt ?? (isNaN(end) || !rec.durationMs ? '' : new Date(end - rec.durationMs).toISOString());
+	return [start && `Started: ${formatRunTime(start)}`, rec.lastExecuted && `Finished: ${formatRunTime(rec.lastExecuted)}`].filter(Boolean).join(' · ');
 }
 
 /** Text cut to `limit` characters with a note of how much was left out. */

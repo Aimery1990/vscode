@@ -459,7 +459,7 @@ function toolResultText(result: IToolResult): { text: string; isError: boolean }
 }
 
 function emptyRecord(stopReason: AgentStopReason, error: string, startedAt: number, model?: string, provider?: string): IAiAgentRunRecord {
-	return { output: '', trace: [], usage: { input: 0, output: 0, total: 0 }, stopReason, notices: [], lastExecuted: new Date().toISOString(), steps: 0, toolCalls: 0, durationMs: Date.now() - startedAt, model, provider, error };
+	return { output: '', trace: [], usage: { input: 0, output: 0, total: 0 }, stopReason, notices: [], lastExecuted: new Date().toISOString(), startedAt: new Date(startedAt).toISOString(), steps: 0, toolCalls: 0, durationMs: Date.now() - startedAt, model, provider, error };
 }
 
 /**
@@ -2409,6 +2409,7 @@ export async function runAiAgentCard(deps: IAiAgentCardDeps, input: IAiAgentCard
 			stopReason,
 			notices,
 			lastExecuted: new Date().toISOString(),
+			startedAt: new Date(startedAt).toISOString(),
 			steps: result.steps,
 			toolCalls: result.toolCalls,
 			durationMs: Date.now() - startedAt,

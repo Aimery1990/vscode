@@ -20,7 +20,7 @@ import { describeStopReason } from '../../aiAgent/common/agentLoop.js';
 import { bindThinkingSelect } from '../../aiAgent/browser/thinkingSelect.js';
 import { IThinkingTarget, thinkingMemory } from '../../aiAgent/common/thinkingMemory.js';
 import { GETTING_READY } from '../../aiAgent/common/orchestration/atWork.js';
-import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
+import { AI_AGENT_DEFAULTS, AI_AGENT_SCOPE_LABELS, AI_AGENT_LIMIT_KEYS, AI_AGENT_TOOLS_VERSION, aiAgentTicks, AI_AGENT_NO_LIMIT, AI_AGENT_NO_MAX, aiAgentLimitsFor, AI_AGENT_NO_ANSWER_TEXT, AiAgentConfigKey, AiAgentScope, concurrentTasksOf, CONTEXT_TOKENS_MIN, contextTokensOf, describeLimitsRecord, explainAiAgentError, IErrorPoint, pointsOfError, insertCardReference, allRoundsSteps, thisRoundCalls, formatAiAgentAnswer, formatRunStatusLine, formatRunTime, runStartAndEnd, formatStartingLine, formatTokens, IAiAgentConfig, IAiAgentRunRecord, IAiAgentTraceEntry } from '../../aiAgent/common/aiAgentConfig.js';
 import { issueRepairs, IRepairPlace } from '../../aiAgent/browser/issueRepairs.js';
 import { IRepairsView, issuesOutside } from '../../aiAgent/common/issueRepairs.js';
 import { IOtherProblemsRecord, IOtherProblemTicket, IProblemWithoutTicket, issueRemark, issuesTitle, OTHER_PROBLEMS_HERE, OTHER_PROBLEMS_OFF } from '../../aiAgent/common/otherProblems.js';
@@ -1687,16 +1687,6 @@ function stepTitle(t: IAiAgentTraceEntry): { text: string; blocked: boolean; ski
 	}
 }
 
-/** "2026-12-13 23:40:12" (local time) of an ISO time; the text as it is when it is not a time. */
-function formatRunTime(iso: string): string {
-	const d = new Date(iso);
-	if (!iso || isNaN(d.getTime())) {
-		return iso;
-	}
-	const p = (n: number) => String(n).padStart(2, '0');
-	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
 /** "Original error:" and the error as it came. */
 /** `whole`: UI-254: gives a text whose end was cut with its end. */
 function appendOriginalError(box: HTMLElement, original: string, copy?: ICopyContext, whole = (t: string) => t): void {
@@ -2213,7 +2203,7 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 	if (state.running || rec) {
 		const statusText = state.startWaits ?? (state.starting ? formatStartingLine(Date.now() - (state.startedAt ?? Date.now())) : state.running
 			? `${state.job || state.step || state.toolCalls ? '' : `${GETTING_READY} · `}${formatRunStatusLine({ step: state.step ?? 0, maxSteps: state.maxSteps, toolCalls: state.toolCalls ?? 0, durationMs: Date.now() - (state.startedAt ?? Date.now()), tokens: state.tokens ?? 0, earlierSteps: state.earlierSteps })}`
-			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${durationText(Math.round(rec!.durationMs / 1000) * 1000)} · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}${rec!.lastExecuted ? ` · Executed: ${formatRunTime(rec!.lastExecuted)}` : ''}`);
+			: `${rec!.steps} step${rec!.steps === 1 ? '' : 's'}${allRoundsSteps(rec!.steps, rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${rec!.toolCalls} tool call${rec!.toolCalls === 1 ? '' : 's'}${thisRoundCalls(rec!.allRounds && rec!.allRounds.steps - rec!.steps)} · ${durationText(Math.round(rec!.durationMs / 1000) * 1000)} · ${formatTokens(rec!.usage.total)} tokens${rec!.usage.estimated ? ' (estimated)' : ''}${rec!.model ? ` · ${rec!.model}` : ''}`);
 		parts.push({
 			key: 'status', sig: '', create: () => {
 				const statusRow = $('div.ai-agent-status', { style: `${HINT_STYLE} display: flex; align-items: center; gap: 6px;` });
@@ -2230,6 +2220,11 @@ function drawAnswerSection(view: IRunView, section: HTMLElement, rec: IAiAgentRu
 				}
 			}
 		});
+		// CI-357: when it began, and when it ended: the same line while it runs and afterwards
+		const times = state.running ? (state.startedAt ? `Started: ${formatRunTime(new Date(state.startedAt).toISOString())}` : '') : runStartAndEnd(rec!);
+		if (times) {
+			parts.push(still('times', times, () => $('div.ai-agent-run-times', { style: HINT_STYLE }, times)));
+		}
 		// CI-191: the rounds of a continued task and the saved progress
 		parts.push(stillBy('usage', [state.round, state.cached], host => renderUsageAndProgress(host, state, rec)));
 		// CI-168: the tools the run used
