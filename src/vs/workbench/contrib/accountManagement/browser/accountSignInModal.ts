@@ -12,6 +12,7 @@ import { createTrustedTypesPolicy } from '../../../../base/browser/trustedTypes.
 import { SIGNED_IN_DATA_NOTE } from '../../../../platform/anyagentInstallation/common/installation.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { runSignInAttempt } from '../common/signInAttempt.js';
 import { anyAgentLogoSvg } from './anyagentLogo.js';
@@ -24,7 +25,7 @@ const activeSignInModalOverlays = new WeakMap<Document, HTMLElement>();
 interface ISignInProvider {
 	readonly id: string;
 	readonly label: string;
-	/** The command that starts the sign-in; none: this provider cannot sign in yet. */
+	/** The command that starts the sign-in; none: this provider cannot sign in yet, so its button is not shown (UI-283). */
 	readonly command?: string;
 	readonly iconSvg: string;
 	readonly primary?: boolean;
@@ -63,6 +64,10 @@ const PROVIDERS: readonly ISignInProvider[] = [
 	}
 ];
 
+/** UI-283: the pages the sign-in window links to. */
+export const TERMS_URL = 'https://urbay.ai/terms/';
+export const PRIVACY_URL = 'https://urbay.ai/privacy/';
+
 /**
  * The "Sign in to use Any Agent" modal. Forced (`show(true)`): no close button, the backdrop does not close it.
  * CI-116: it follows the color theme, and a "Continue with X" click never closes it by itself: it waits until the
@@ -77,7 +82,8 @@ export class AccountSignInModal extends Disposable {
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
 		@IAuthenticationService private readonly authenticationService: IAuthenticationService,
-		@ILayoutService private readonly layoutService: ILayoutService
+		@ILayoutService private readonly layoutService: ILayoutService,
+		@IOpenerService private readonly openerService: IOpenerService
 	) {
 		super();
 	}
@@ -157,7 +163,7 @@ export class AccountSignInModal extends Disposable {
 		const buttonsStack = targetDocument.createElement('div');
 		buttonsStack.className = 'anyagent-signin-modal-buttons';
 		this.buttons = [];
-		for (const provider of PROVIDERS) {
+		for (const provider of PROVIDERS.filter(p => p.command)) {
 			const btn = targetDocument.createElement('button');
 			btn.className = 'anyagent-signin-modal-button' + (provider.primary ? ' primary' : '');
 			btn.dataset.provider = provider.id;
@@ -177,7 +183,18 @@ export class AccountSignInModal extends Disposable {
 
 		const footer = targetDocument.createElement('div');
 		footer.className = 'anyagent-signin-modal-footer';
-		this.setElementHTML(footer, `By continuing, you agree to Any Agent's <span class="link">Terms</span> and <span class="link">Privacy Statement</span>. Any Agent may process data to improve services.`);
+		const link = (text: string, url: string) => {
+			const a = targetDocument.createElement('a');
+			a.className = 'link';
+			a.textContent = text;
+			a.href = a.title = url;
+			a.onclick = e => {
+				e.preventDefault();
+				void this.openerService.open(url, { openExternal: true, skipValidation: true });
+			};
+			return a;
+		};
+		footer.append('By continuing, you agree to Any Agent\'s ', link('Terms', TERMS_URL), ' and ', link('Privacy Statement', PRIVACY_URL), '.');
 		modal.appendChild(footer);
 
 		// CI-360: what the program reports about itself once someone is signed in
