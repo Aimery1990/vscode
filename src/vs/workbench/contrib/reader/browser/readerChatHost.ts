@@ -117,6 +117,11 @@ export class ReaderChatHost extends Disposable {
 		return this.host;
 	}
 
+	/** Card 10: no message of the chat is picked any more. */
+	clearPicked(): void {
+		this.widget.clearReaderPicked();
+	}
+
 	/** Card 10: the least height this chat needs: its header, a few lines of messages and its whole input area. */
 	get leastHeight(): number {
 		return this.widget.readerFixedParts.reduce((sum, part) => {

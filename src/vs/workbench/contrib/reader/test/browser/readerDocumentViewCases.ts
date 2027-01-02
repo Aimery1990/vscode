@@ -75,7 +75,8 @@ export async function dragKeepsTheCanvasesItDrew(doc: Document): Promise<void> {
 	const store = new DisposableStore();
 	try {
 		const { view, content, counts } = await buildView(doc, 4, { page: 1, zoom: 1 }, store);
-		(view as unknown as Record<string, unknown>)['pdfDragUnderWay'] = true; // a real mouse drag is under way
+		// a real mouse drag is under way
+		(view as unknown as { pdfSelection: unknown }).pdfSelection = { isDragging: true };
 		content.dispatchEvent(new Event('scroll'));
 		await settle();
 		assert.ok(counts.render >= 1, 'the pages near the viewport are drawn during a drag');
@@ -90,11 +91,12 @@ export async function releaseOutsideEndsTheDrag(doc: Document): Promise<void> {
 	const store = new DisposableStore();
 	try {
 		const { view } = await buildView(doc, 3, { page: 1, zoom: 1 }, store);
-		const state = view as unknown as Record<string, unknown>;
-		state['pdfDragUnderWay'] = true;
+		const selection = (view as unknown as { pdfSelection: { press: unknown; isDragging: boolean } }).pdfSelection;
+		selection.press = {};
+		assert.strictEqual(selection.isDragging, true);
 		// a release over the notes pane or the chat: the window-level listener of the view ends the drag
 		mainWindow.dispatchEvent(new Event('mouseup'));
-		assert.strictEqual(state['pdfDragUnderWay'], false, 'the drag flag is cleared by a release outside the document');
+		assert.strictEqual(selection.isDragging, false, 'a release outside the document ends the drag');
 	} finally {
 		store.dispose();
 	}

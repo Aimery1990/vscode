@@ -825,6 +825,8 @@ export class ReaderWidget extends Disposable {
 				},
 				// the title of the page names it in the dropdown and in the source line of a note
 				onTitleChange: title => this.onWebsiteTitle(title),
+				// a press in the page is a press beside the picked messages of the chat
+				onUserInput: () => this.chatHostWidget.clearPicked(),
 				// one of the four buttons above the page
 				onAction: (action, text) => this.onWebsiteAction(action, text),
 				// another tab or a closed ticket: the page is hidden, not re-loaded
