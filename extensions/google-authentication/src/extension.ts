@@ -5,6 +5,7 @@
 import * as vscode from 'vscode';
 import { GoogleOAuthService } from './googleOAuthService';
 import { GoogleAuthenticationProvider } from './googleAuthProvider';
+import { InstallationReporter } from './installationReporter';
 
 export async function activate(context: vscode.ExtensionContext) {
 	console.log('[Google Authentication] Extension activating...');
@@ -107,6 +108,8 @@ export async function activate(context: vscode.ExtensionContext) {
 			}
 		})
 	);
+
+	context.subscriptions.push(new InstallationReporter(oauthService, provider));
 
 	console.log('[Google Authentication] Extension activated successfully.');
 }

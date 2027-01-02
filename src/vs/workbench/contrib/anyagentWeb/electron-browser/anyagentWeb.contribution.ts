@@ -23,6 +23,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
 import { INotificationHandle, INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
+import { anyAgentVersion } from '../../../../platform/anyagentInstallation/common/installation.js';
 import { IQuickInputService, IQuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
@@ -212,7 +213,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 				serverUrl: this.serverUrl(),
 				deviceToken: token,
 				deviceName: await this.deviceName(),
-				appVersion: this.productService.version
+				appVersion: anyAgentVersion(this.productService)
 			});
 			this.updateStatusEntry();
 		}
@@ -291,7 +292,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		this.updateStatusEntry();
 		let waiting: IWaitingRequest | undefined;
 		try {
-			const created = await this.webService.createDeviceRequest(address.serverUrl, await this.deviceName(), this.productService.version);
+			const created = await this.webService.createDeviceRequest(address.serverUrl, await this.deviceName(), anyAgentVersion(this.productService));
 			if (cancel.token.isCancellationRequested) {
 				if (created.requestId) {
 					this.webService.cancelDeviceRequest(created.requestId);
@@ -356,7 +357,7 @@ class AnyAgentWebWindowService extends Disposable implements IAnyAgentWebWindowS
 		await this.secretStorageService.set(this.tokenKey(), deviceToken);
 		this.paired = true;
 		const deviceName = await this.deviceName();
-		this.status = await this.webService.connect(this.nativeHostService.windowId, { serverUrl, deviceToken, deviceName, appVersion: this.productService.version });
+		this.status = await this.webService.connect(this.nativeHostService.windowId, { serverUrl, deviceToken, deviceName, appVersion: anyAgentVersion(this.productService) });
 		this.notificationService.info(localize('anyagentWeb.connect.done', "AnyAgent Web: this computer is connected to {0} as \"{1}\". You can now open the website on your phone.", host, deviceName));
 	}
 

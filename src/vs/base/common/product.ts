@@ -97,7 +97,10 @@ export interface IDictationRuntimeProductConfig {
 }
 
 export interface IProductConfiguration {
+	/** The version of VS Code this is built on; extensions are checked against it. */
 	readonly version: string;
+	/** CI-360: AnyAgent's own version, from 1.0.0. */
+	readonly anyagentVersion?: string;
 	readonly date?: string;
 	readonly quality?: string;
 	readonly commit?: string;

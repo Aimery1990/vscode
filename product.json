@@ -1,6 +1,7 @@
 {
 	"nameShort": "Any Agent",
 	"nameLong": "Any Agent",
+	"anyagentVersion": "1.0.0",
 	"applicationName": "anyagent",
 	"dataFolderName": ".anyagent",
 	"sharedDataFolderName": ".anyagent-shared",

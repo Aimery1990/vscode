@@ -140,6 +140,7 @@ import './contrib/surveys/browser/survey.contribution.js';
 import './contrib/processExplorer/electron-browser/processExplorer.contribution.js';
 
 // AnyAgent Web (ANYAG-0573): connect this computer to the AnyAgent website
+import './contrib/anyagentInstallation/electron-browser/anyagentInstallation.contribution.js';
 import './contrib/anyagentWeb/electron-browser/anyagentWeb.contribution.js';
 import './contrib/anyagentMcpServer/electron-browser/anyagentMcpServer.contribution.js';
 import './contrib/chromeLink/electron-browser/chromeLink.contribution.js';

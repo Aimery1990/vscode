@@ -3,10 +3,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { BrowserWindow } from 'electron';
-import { hostname } from 'os';
 import type * as wsTypes from 'ws';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
+import { computerName } from '../../anyagentInstallation/electron-main/installationMainService.js';
 import { ILogService } from '../../log/common/log.js';
 import {
 	ANYAGENT_WEB_MAX_MESSAGE_BYTES, anyAgentWebRetryDelay, encodeAnyAgentWebResponse, IAnyAgentWebConnectOptions, IAnyAgentWebDeviceRequest,
@@ -52,7 +52,8 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 	/** Connect requests waiting for an answer: the poll secret stays here, windows only know the request id. */
 	private readonly deviceRequests = new Map<string, { readonly pollUrl: string; readonly host: string; readonly pollSecret: string; readonly expiresAt: number }>();
 
-	constructor(@ILogService private readonly logService: ILogService) {
+	/** `installationId` goes along when connecting, so that the server knows which installation this computer is (CI-360). */
+	constructor(private readonly installationId: string, @ILogService private readonly logService: ILogService) {
 		super();
 	}
 
@@ -61,7 +62,7 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 	}
 
 	async getDefaultDeviceName(): Promise<string> {
-		return hostname().replace(/\.local$/i, '') || 'My computer';
+		return computerName();
 	}
 
 	async createDeviceRequest(serverUrl: string, deviceName: string, appVersion: string): Promise<IAnyAgentWebDeviceRequest> {
@@ -293,7 +294,7 @@ export class AnyAgentWebMainService extends Disposable implements IAnyAgentWebSe
 				return;
 			}
 			this.logService.info(`[AnyAgentWeb] connected to ${address.host}; saying hello`);
-			socket.send(JSON.stringify({ type: 'hello', deviceName: options.deviceName, appVersion: options.appVersion }));
+			socket.send(JSON.stringify({ type: 'hello', deviceName: options.deviceName, appVersion: options.appVersion, installationId: this.installationId }));
 			this.welcomeTimer = setTimeout(() => {
 				if (generation === this.generation && this.status.state !== 'connected') {
 					this.retryLater('The server did not answer.');
