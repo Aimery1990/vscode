@@ -32,10 +32,12 @@ import { ReaderChatHost } from './readerChatHost.js';
 import { makeReaderMaterialProvider } from './readerMaterial.js';
 import { ReaderTts } from './readerTts.js';
 import { IReaderReading, readerReadings } from './readerReadings.js';
-import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName } from '../common/reader.js';
+import { IReaderCardValue, IReaderAudioClip, IReaderCardSettings, readerKindForFileName, READER_DEFAULT_SPLIT, READER_MIN_LEFT_WIDTH, READER_MIN_RIGHT_WIDTH, READER_COLUMN_GAP, readerSplitOf } from '../common/reader.js';
 
 import { IReaderMenuHost } from './readerContextMenu.js';
 import type { IReaderNoteEntry } from '../common/readerNotes.js';
+// DEMOW-0159 card 7: the sash the program already has (the line between the two columns of a card)
+import { Orientation, Sash } from '../../../../base/browser/ui/sash/sash.js';
 
 /** The Reader selection menu, registered in the workbench (see reader.contribution.ts). */
 export const IReaderContextMenuService = createDecorator<IReaderContextMenuService>('readerContextMenuService');
@@ -139,6 +141,12 @@ export class ReaderWidget extends Disposable {
 	private readonly element: HTMLElement;
 	private readonly leftPane: HTMLElement;
 	private readonly rightPane: HTMLElement;
+	/** DEMOW-0159 card 7: the draggable line between the two columns (the sash of the program's own one). */
+	private readonly sash: Sash;
+	/** DEMOW-0159 card 7: the share of the left column this card has (0 - 1); saved with the card value. */
+	private splitFraction: number;
+	/** DEMOW-0159 card 7: the width of the left column when a drag of the sash started (the drag moves it from there). */
+	private splitDragLeft = 0;
 	private readonly notesHost: HTMLElement;
 	private readonly chatHost: HTMLElement;
 	private readonly fileSelect: HTMLSelectElement;
@@ -238,6 +246,35 @@ export class ReaderWidget extends Disposable {
 
 		this.rightPane = append(columns, $('div.reader-right'));
 
+		// --- DEMOW-0159 card 7: the sash between the two columns, so the user can change their width -------------
+		// The sash is the one the program already has (base/browser/ui/sash): an invisible line between the two columns
+		// with the col-resize cursor on hover that lights up in the theme's hover colour (media/sash.css, no colour of
+		// its own). Dragging it left or right changes the width of the two columns while the drag runs; it stops at the
+		// two least widths (200 px for the document, 260 px for the notes and the chat), so neither column ever
+		// disappears. A double click goes back to the default split. Nothing here touches the parts of the card: the
+		// reading that plays goes on, the chat keeps what the user typed and no text is picked up while dragging.
+		// The card keeps its own share (this.splitFraction) and saves it with its value, so the split of a card survives
+		// a re-open and a wider or narrower window keeps the same share. A card too narrow for two columns stacks them
+		// one above the other and hides the sash (the `reader-stacked` class in media/reader.css).
+		this.splitFraction = readerSplitOf(value.splitFraction) ?? READER_DEFAULT_SPLIT;
+		this.sash = new Sash(columns, { getVerticalSashLeft: () => this.sashLeftOf() }, { orientation: Orientation.VERTICAL });
+		this._register(this.sash);
+		this._register(this.sash.onDidStart(() => {
+			this.splitDragLeft = this.leftPane.getBoundingClientRect().width;
+			this.element.classList.add('reader-sash-dragging'); // no text is picked up while the sash is dragged
+		}));
+		this._register(this.sash.onDidChange(e => { this.setSplitFromWidth(this.splitDragLeft + (e.currentX - e.startX)); }));
+		this._register(this.sash.onDidEnd(() => {
+			this.element.classList.remove('reader-sash-dragging');
+			this.saveSplit(); // the share the user dragged to is saved once, at the end of the drag
+		}));
+		this._register(this.sash.onDidReset(() => {
+			// a double click: this card goes back to the split it started with (the default share of the two columns)
+			this.splitFraction = READER_DEFAULT_SPLIT;
+			this.applySplitLayout(this.element.clientWidth);
+			this.saveSplit();
+		}));
+
 		// DEMOW-0159 (Notes cards): the right column is TWO boxes: the Notes box on top (ONE column of small cards:
 		// a note card per Note child ticket and a voice card per reading aloud clip, earliest on top) and the chat
 		// below it. The separate "Read aloud" box is gone: its clips are voice cards in the Notes column.
@@ -323,6 +360,9 @@ export class ReaderWidget extends Disposable {
 		// the squeezed two-column layout for a moment.
 		const applyStackLayout = (width: number) => {
 			this.element.classList.toggle('reader-stacked', width > 0 && width < READER_STACK_BELOW_WIDTH);
+			// DEMOW-0159 card 7: the two columns also follow the width of the card at the share of this card, so the
+			// window growing or shrinking keeps the same share (the sash moves with them)
+			this.applySplitLayout(width);
 		};
 		applyStackLayout(this.element.clientWidth);
 		const layoutObserver = typeof mainWindow.ResizeObserver === 'function'
@@ -636,6 +676,10 @@ export class ReaderWidget extends Disposable {
 	 * folder as the allowed folder (a grant of "a project folder" then covers the file when its project holds it) and the
 	 * workspace code (a grant of "a workspace" covers it). Without them the project of a path is unknown and neither a
 	 * workspace nor a project grant of the user would match.
+	 *
+	 * DEMOW-0159 card 7: when the check itself cannot be run (it throws: the service is not there, the path cannot be
+	 * looked at), the file counts as protected, so no text of it goes to the model by accident: the answer carries the
+	 * one plain sentence instead.
 	 */
 	private async isFileProtected(name: string): Promise<boolean> {
 		try {
@@ -645,7 +689,7 @@ export class ReaderWidget extends Disposable {
 			const hit = await service.protectedHit(URI.joinPath(this.options.ticketFolder, 'attachments', name).fsPath, [root.fsPath], 'reader', undefined, 'read', this.readerWorkspaceCode);
 			return !!hit;
 		} catch {
-			return false;
+			return true; // the check failed: the file is treated as protected (its text stays out of the question)
 		}
 	}
 
@@ -781,6 +825,57 @@ export class ReaderWidget extends Disposable {
 		}
 		this.updateValue({ audioClips: clips });
 		this.notesView.setClips(this.value.audioClips);
+	}
+
+	/**
+	 * DEMOW-0159 card 7: the room the two columns of a card share: the card width less the gap between them, so the two
+	 * columns plus the gap never reach past the card itself (a floor of 200 keeps a card that is still being laid out
+	 * sane; the stacked layout ignores the flex sizes, so its grid decides there).
+	 */
+	private splitRoom(width: number): number {
+		return Math.max(width - READER_COLUMN_GAP, 200);
+	}
+
+	/**
+	 * DEMOW-0159 card 7: the width of the left column (the document) at the share of this card and the given card
+	 * width; the right column (the notes and the chat) takes what is left, so the two least widths always hold. The
+	 * left is never below 200 and the right never below 260 (the sum of the two plus the gap is the width a card
+	 * stacks below, so at every two-column width both fit inside the card).
+	 */
+	private splitWidthFor(width: number): number {
+		const room = this.splitRoom(width);
+		const left = Math.round(room * this.splitFraction);
+		return Math.max(READER_MIN_LEFT_WIDTH, Math.min(left, room - READER_MIN_RIGHT_WIDTH));
+	}
+
+	/** DEMOW-0159 card 7: puts the two columns at the share of this card (the left keeps its width, the right takes the
+	 *  rest) and moves the sash into the middle of the gap between them. Runs at every width change of the card and at
+	 *  every step of a drag, so the two widths are seen while the user drags. */
+	private applySplitLayout(width: number): void {
+		const left = this.splitWidthFor(width);
+		this.leftPane.style.flex = `0 0 ${left}px`;
+		this.rightPane.style.flex = '1 1 0';
+		this.sash.layout();
+	}
+
+	/** DEMOW-0159 card 7: the x of the sash inside the two columns: the middle of the gap between them. */
+	private sashLeftOf(): number {
+		return this.splitWidthFor(this.element.clientWidth) + READER_COLUMN_GAP / 2;
+	}
+
+	/** DEMOW-0159 card 7: a drag of the sash put the left column at this width in pixels; it stops at the two least
+	 *  widths (200 / 260), so neither column ever disappears, and the share of the card follows the width. */
+	private setSplitFromWidth(leftWidth: number): void {
+		const room = this.splitRoom(this.element.clientWidth);
+		const left = Math.max(READER_MIN_LEFT_WIDTH, Math.min(leftWidth, room - READER_MIN_RIGHT_WIDTH));
+		this.splitFraction = left / room;
+		this.applySplitLayout(this.element.clientWidth);
+	}
+
+	/** DEMOW-0159 card 7: the share of this card goes with its value (once at the end of a drag and once at a double
+	 *  click), so the ticket shows the same split when it is opened again. */
+	private saveSplit(): void {
+		this.updateValue({ splitFraction: Math.round(this.splitFraction * 1000) / 1000 });
 	}
 
 	private updateValue(patch: Partial<IReaderCardValue>): void {

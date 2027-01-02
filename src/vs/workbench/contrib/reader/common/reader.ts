@@ -59,6 +59,30 @@ export interface IReaderCardValue {
 	 * any more (DEMOW-0147): what starts by itself lives in this window only, see readerReadings.ts.
 	 */
 	readonly autoplayClip?: IReaderAudioClip;
+	/**
+	 * DEMOW-0159 card 7: the share of the LEFT column (0 - 1) the user dragged the sash of this card to. Kept per card
+	 * in its value, so the split survives a re-open; the window growing or shrinking keeps the same share. Unset: the
+	 * default {@link READER_DEFAULT_SPLIT}.
+	 */
+	readonly splitFraction?: number;
+}
+
+/** DEMOW-0159 card 7: the share of the left column a card starts with when it has none saved (the design's 58 / 42). */
+export const READER_DEFAULT_SPLIT = 0.58;
+/** DEMOW-0159 card 7: the least width of the left column (the document) while the two columns stand side by side. */
+export const READER_MIN_LEFT_WIDTH = 200;
+/** DEMOW-0159 card 7: the least width of the right column (the notes and the chat) while the two columns stand side by side. */
+export const READER_MIN_RIGHT_WIDTH = 260;
+/** The gap between the two columns of a Reader card (`.reader-columns` in media/reader.css), in pixels. */
+export const READER_COLUMN_GAP = 10;
+
+/**
+ * DEMOW-0159 card 7: a saved split of a card value: a number above 0 and up to 1, else undefined (a hand-written or
+ * half-written value gives no split and the card uses the default).
+ */
+export function readerSplitOf(raw: unknown): number | undefined {
+	const n = typeof raw === 'string' ? Number(raw) : raw;
+	return typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= 1 ? n : undefined;
 }
 
 /**
@@ -279,6 +303,9 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 	// Read aloud press; a card that only opens has no such key and autoplays nothing). The key is left out of the
 	// value when there is none, so a round-trip of a value without it stays deep-equal.
 	const autoplayClip = parseReaderClip(source['autoplayClip']);
+	// DEMOW-0159 card 7: the share of the left column the user dragged the sash to (a card without one has none saved
+	// and the card uses the default; the key stays out of the result so a round-trip of such a value stays deep-equal)
+	const splitFraction = readerSplitOf(source['splitFraction']);
 	const value: IReaderCardValue = {
 		filePath: typeof source['filePath'] === 'string' ? source['filePath'] : undefined,
 		fileName: typeof source['fileName'] === 'string' ? source['fileName'] : undefined,
@@ -287,6 +314,7 @@ export function parseReaderCardValue(raw: unknown): IReaderCardValue {
 		zoom: positiveInteger(source['zoom']),
 		audioClips: parseAudioClips(source['audioClips']),
 		...(autoplayClip ? { autoplayClip } : {}),
+		...(splitFraction === undefined ? {} : { splitFraction }),
 	};
 	return value;
 }
@@ -309,6 +337,11 @@ export function stringifyReaderCardValue(value: IReaderCardValue | undefined): s
 	}
 	if (source.zoom && source.zoom > 0) {
 		result['zoom'] = source.zoom;
+	}
+	// DEMOW-0159 card 7: the share of the left column of this card, so the split the user dragged to is kept with the
+	// value (a card without one writes no such key, as before)
+	if (readerSplitOf(source.splitFraction) !== undefined) {
+		result['splitFraction'] = source.splitFraction;
 	}
 	if (source.audioClips?.length) {
 		result['audioClips'] = source.audioClips.map(clip => ({
