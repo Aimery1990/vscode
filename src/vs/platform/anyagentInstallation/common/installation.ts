@@ -17,7 +17,7 @@ export const BEGIN_INSTALLATION_REPORT_COMMAND = '_anyagent.installation.beginRe
 export const END_INSTALLATION_REPORT_COMMAND = '_anyagent.installation.endReport';
 
 /** Shown where a user signs in. It must name everything a report holds (the email is in the sign-in token). */
-export const SIGNED_IN_DATA_NOTE = 'When you sign in with Google, and at most once a day after that, Any Agent sends its server your email, installation ID, Any Agent version, system version and computer name. It does not send your tickets, files, chats or keys.';
+export const SIGNED_IN_DATA_NOTE = 'When you sign in with Google, and at most once a day after that, Any Agent sends its server your email, installation ID, Any Agent version, system version and computer name. Connecting to Any Agent Web also sends the installation ID, version and computer name. These reports never contain your tickets, files, chats or keys.';
 
 export interface IAnyAgentInstallation {
 	readonly installationId: string;
