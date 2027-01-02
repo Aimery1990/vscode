@@ -209,9 +209,12 @@ try {
 
 	/** Picks the fake model for the chat of one Reader card. */
 	const pickModel = async where => {
+		// card 10: the pickers of the chat are folded into the line under its input
+		await page.locator(`${where} .agent-central-reader-line[aria-expanded="false"]:visible`).first().click({ timeout: 2000 }).catch(() => undefined);
 		const picker = page.locator(`${where} .centered-chat-model-picker-btn:visible`).first();
 		if (!(await picker.count())) { return 'no picker'; }
 		await picker.click({ timeout: 8000 }); await sleep(900);
+		await page.locator(`${where} .centered-chat-model-search-input`).first().fill('gpt-4o-mini').catch(() => undefined); await sleep(300); // (a search unfolds the models of the key)
 		const item = page.locator(`${where} .centered-chat-model-dropdown .centered-chat-model-item[data-model="gpt-4o-mini"]`).first();
 		if ((await item.count()) > 0) { await item.click({ timeout: 8000 }); await sleep(900); return 'gpt-4o-mini'; }
 		await page.keyboard.press('Escape'); await sleep(400);

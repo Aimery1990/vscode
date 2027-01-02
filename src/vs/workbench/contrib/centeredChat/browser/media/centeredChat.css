@@ -3186,3 +3186,62 @@ Streaming & Markdown Output Styles
 .centered-chat-said .centered-chat-msg-time {
 	margin-top: 4px;
 }
+
+/* ---- Reader card 10: only the chat inside a Reader card (.agent-central-in-reader) ---- */
+.agent-central-in-reader .centered-chat-popup-title-text {
+	display: none;
+}
+
+.agent-central-in-reader .centered-chat-popup-chat-name {
+	color: var(--vscode-foreground);
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 18px;
+}
+
+.agent-central-reader-folded .agent-central-focus-chips,
+.agent-central-reader-folded .agent-central-controls {
+	display: none !important;
+}
+
+.agent-central-reader-line {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	flex: none;
+	box-sizing: border-box;
+	width: 100%;
+	height: 18px;
+	margin: 4px 0 0;
+	padding: 0 2px;
+	border: none;
+	border-radius: 3px;
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font-family: inherit;
+	font-size: 11px;
+	line-height: 18px;
+	text-align: left;
+	cursor: pointer;
+}
+
+.agent-central-reader-line:hover {
+	color: var(--vscode-foreground);
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.agent-central-reader-line:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.agent-central-reader-line > .codicon {
+	flex: none;
+	font-size: 12px;
+}
+
+.agent-central-reader-line-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

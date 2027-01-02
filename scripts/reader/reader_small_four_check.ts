@@ -378,8 +378,11 @@ try {
 		// the PDF first: the Read aloud step below drags a selection over its pages
 		await page.locator('.reader-widget .reader-file-select:visible').first().selectOption('book.pdf'); await sleep(4000);
 		// the model of this chat: the fake key's gpt-4o-mini from the picker of the Reader chat
+		// card 10: the pickers of the chat are folded into the line under its input
+		await page.locator('.reader-widget .agent-central-reader-line[aria-expanded="false"]:visible').first().click({ timeout: 2000 }).catch(() => undefined);
 		const picker = page.locator('.reader-chat-host .centered-chat-model-picker-btn:visible').first();
 		await picker.click({ timeout: 8000 }); await sleep(800);
+		await page.locator('.reader-widget .centered-chat-model-search-input').first().fill('gpt-4o-mini').catch(() => undefined); await sleep(300); // (a search unfolds the models of the key)
 		const item = page.locator('.reader-chat-host .centered-chat-model-dropdown .centered-chat-model-item[data-model="gpt-4o-mini"]').first();
 		const picked = (await item.count()) > 0;
 		if (picked) { await item.click({ timeout: 8000 }); await sleep(800); } else { await page.keyboard.press('Escape'); await sleep(400); }

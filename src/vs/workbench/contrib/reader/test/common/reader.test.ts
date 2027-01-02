@@ -14,6 +14,7 @@ import {
 	readerAudioFileName,
 	readerAudioRelativePath,
 	readerCardSettings,
+	readerChatHeight,
 	readerDefaultVoice,
 	readerKindForFileName,
 	readerSourceLabel,
@@ -27,6 +28,7 @@ import {
 	stringifyReaderCardValue,
 	READER_AUDIO_FOLDER,
 	READER_AUDIO_PREFIX,
+	READER_CHAT_HEIGHT,
 	READER_COLUMN_GAP,
 	READER_DEFAULT_MAKE_TICKET_TYPE,
 	READER_DEFAULT_SPLIT,
@@ -353,5 +355,20 @@ suite('DEMOW-0159 card 8 helpers: the website in the left column of a Reader car
 		assert.strictEqual(readerWebsiteUrlIn('Reader Home — Page Three — http://127.0.0.1:8080/wiki/Reader_(book)'), 'http://127.0.0.1:8080/wiki/Reader_(book)', 'an address with brackets keeps them whole');
 		assert.strictEqual(readerWebsiteUrlIn('http://127.0.0.1:8080/wiki/Reader_(book))'), 'http://127.0.0.1:8080/wiki/Reader_(book)', 'a `)` at the end that no `(` opens is not part of the address');
 		assert.strictEqual(readerWebsiteUrlIn('Reader (book) — https://en.wikipedia.org/wiki/Reader_(book)'), 'https://en.wikipedia.org/wiki/Reader_(book)', 'a wiki name with brackets comes back whole');
+	});
+	test('card 10: the height of the chat: the default, the share dragged to, and where it stops', () => {
+		const at = (share: number | undefined, least = 250) => readerChatHeight(700, share, least); // 692 px to share
+		assert.strictEqual(at(undefined), READER_CHAT_HEIGHT);
+		assert.strictEqual(at(undefined, 400), 400, 'the whole input area always fits');
+		assert.strictEqual(at(0.5), 346);
+		assert.strictEqual(at(0.001), 592, 'the Notes box keeps its title and a little of its content');
+		assert.strictEqual(at(1), 250, 'the chat keeps its header, some messages and the input');
+		assert.strictEqual(at(0.5, 1000), 642, 'a very high input area: the title of the Notes box is still there');
+	});
+
+	test('card 10: the share of the Notes box is kept with the card value; a bad one is left out', () => {
+		assert.strictEqual(parseReaderCardValue(stringifyReaderCardValue({ notesFraction: 0.3 })).notesFraction, 0.3);
+		assert.ok(!stringifyReaderCardValue({ fileName: 'a.md' }).includes('notesFraction'));
+		assert.ok(!Object.keys(parseReaderCardValue({ notesFraction: 7 })).includes('notesFraction'));
 	});
 });

@@ -387,7 +387,7 @@ try {
 	});
 
 	// --- 3. one recording: a real Read aloud on the empty card ---
-			await rec('oneRecording', async () => {
+	await rec('oneRecording', async () => {
 		const r = await cardFull(`${CODE}-0002`, { readAloud: true });
 		return { opened: { chatHost: r.opened.chatHost, chatSend: r.opened.chatSend, chatModelPick: r.opened.chatModelPick, sendInsideCard: r.opened.sendInsideCard, modelPickInsideCard: r.opened.modelPickInsideCard }, withRecording: { list: r.withRecording.list, chatHost: r.withRecording.chatHost, chatSend: r.withRecording.chatSend, chatModelPick: r.withRecording.chatModelPick, sendInsideCard: r.withRecording.sendInsideCard, modelPickInsideCard: r.withRecording.modelPickInsideCard }, cardExpanded: { chatHost: r.layout.chatHost, chatSend: r.layout.chatSend, chatModelPick: r.layout.chatModelPick, sendInsideCard: r.layout.sendInsideCard, modelPickInsideCard: r.layout.modelPickInsideCard, openCard: r.layout.openCard } };
 	});
@@ -432,9 +432,12 @@ try {
 	await rec('chatWorks', async () => {
 		await openCardAndWait(`${CODE}-0001`);
 		// the model picker: a real click opens the list; pick the fake key's gpt-4o-mini from it
+		// card 10: the pickers of the chat are folded into the line under its input
+		await page.locator('.reader-widget .agent-central-reader-line[aria-expanded="false"]:visible').first().click({ timeout: 2000 }).catch(() => undefined);
 		const picker = page.locator('.reader-widget .centered-chat-model-picker-btn').first();
 		const pickerBox = await picker.boundingBox();
 		await picker.click({ timeout: 8000 }); await sleep(800);
+		await page.locator('.reader-widget .centered-chat-model-search-input').first().fill('gpt-4o-mini').catch(() => undefined); await sleep(300); // (a search unfolds the models of the key)
 		const dropdown = await page.locator('.reader-widget .centered-chat-model-dropdown').first().isVisible().catch(() => false);
 		const modelItems = await page.locator('.reader-widget .centered-chat-model-dropdown .centered-chat-model-item:not(.is-empty):not(.centered-chat-model-configure)').count();
 		const itemTexts = await page.locator('.reader-widget .centered-chat-model-dropdown .centered-chat-model-item').allInnerTexts();

@@ -260,9 +260,12 @@ try {
 
 	/** Picks the fake model for the chat of the Reader card (the user's own choice; the code never changes it). */
 	const pickModel = async () => {
+		// card 10: the pickers of the chat are folded into the line under its input
+		await page.locator('.reader-widget .agent-central-reader-line[aria-expanded="false"]:visible').first().click({ timeout: 2000 }).catch(() => undefined);
 		const picker = page.locator('.reader-chat-host .centered-chat-model-picker-btn:visible').first();
 		if (!(await picker.count())) { return 'no picker'; }
 		await picker.click({ timeout: 8000 }); await sleep(900);
+		await page.locator('.reader-widget .centered-chat-model-search-input').first().fill('gpt-4o-mini').catch(() => undefined); await sleep(300); // (a search unfolds the models of the key)
 		const item = page.locator('.reader-chat-host .centered-chat-model-dropdown .centered-chat-model-item[data-model="gpt-4o-mini"]').first();
 		if ((await item.count()) > 0) { await item.click({ timeout: 8000 }); await sleep(900); return 'gpt-4o-mini'; }
 		const seen = await page.evaluate(() => [...document.querySelectorAll('.centered-chat-model-item')].map(e => e.getAttribute('data-model') ?? (e.textContent ?? '').trim().slice(0, 40)).slice(0, 12));
@@ -537,6 +540,7 @@ try {
 	// --- 5: the cross of the chip -> the next question carries no material ----------------------------------
 	await rec('chipRemovesIt', async () => {
 		const before = await look();
+		await page.locator('.reader-widget .agent-central-reader-line[aria-expanded="false"]:visible').first().click({ timeout: 2000 }).catch(() => undefined);
 		await page.locator('.reader-chat-host .agent-central-remove-material-btn:visible').first().click({ timeout: 8000 });
 		await sleep(800);
 		const afterCross = await look();
