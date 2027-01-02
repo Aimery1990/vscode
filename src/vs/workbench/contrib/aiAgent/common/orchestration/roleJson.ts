@@ -71,18 +71,27 @@ export function listsIn(text: string, keys: readonly string[], first: string): I
  * AI-123: what is left when neither of the two above can read a reply: every whole entry for which it is certain which list
  * it is of, by its own words and by the list it stands in. `of`: the keys of the lists, and the word only an entry of that
  * list has ('' for a list whose entries have none: there the name of the list has to stand right before them). An entry that
- * stands in two lists is in none: whoever wrote it is asked again.
+ * stands in two lists is in none: whoever wrote it is asked again. AI-146: neither is one of a list with a name of its own.
+ * (Seen in a real run: "as_before", each with "what", which said that it was the same as before. Two right cases were called wrong.)
  */
 export function entriesIn(text: string, of: Readonly<Record<string, string>>, first: string): Readonly<Record<string, readonly Record<string, unknown>[]>> | undefined {
 	const t = stripThinking(text);
 	const keys = Object.keys(of);
-	const marks = [...t.matchAll(new RegExp(`"(${keys.join('|')})"\\s*:\\s*\\[|\\{\\s*"${first}"\\s*:`, 'g'))];
+	const marks = [...t.matchAll(new RegExp(`"(${keys.join('|')})"\\s*:\\s*\\[|\\{\\s*"${first}"\\s*:|"([^"\\\\]+)"\\s*:\\s*\\[(?=\\s*\\{\\s*"${first}"\\s*:)`, 'g'))];
 	const lists: Record<string, Record<string, unknown>[]> = {};
 	/** The list the text is in; undefined: not certain. */
 	let within: string | undefined;
+	let isOther = false;
 	for (const [i, m] of marks.entries()) {
 		let rest = t.slice(m.index, marks[i + 1]?.index);
+		if (m[2] !== undefined) {
+			// ("wrongs": that is a slip in the name of a list)
+			isOther = !keys.some(k => m[2].includes(k));
+			within = undefined;
+			continue;
+		}
 		if (m[1] !== undefined) {
+			isOther = false;
 			within = m[1];
 			if (!of[within]) {
 				// (said a second time: the last one counts)
@@ -95,7 +104,7 @@ export function entriesIn(text: string, of: Readonly<Record<string, string>>, fi
 				const entry: Record<string, unknown> = JSON.parse(rest.slice(0, end));
 				const own = keys.filter(k => of[k] && entry[of[k]]);
 				const list = own.length ? own.length === 1 && (within === undefined || within === own[0]) ? own[0] : undefined : within !== undefined && !of[within] ? within : undefined;
-				if (list) {
+				if (list && !isOther) {
 					(lists[list] ??= []).push(entry);
 				}
 			}

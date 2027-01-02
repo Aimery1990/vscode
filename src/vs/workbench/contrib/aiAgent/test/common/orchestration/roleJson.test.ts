@@ -102,6 +102,11 @@ suite('AI-07 the JSON of a role\'s reply', () => {
 		// (said twice: the last list of what is right counts, and a case in two lists is in none)
 		assert.deepStrictEqual(read(`{"right":[${A}],"wrong":[]} No: {"right":[${B}],"wrong":[${W}]}`), { right: [b], wrong: [w] });
 		assert.strictEqual(read(`{"right":[],"wrong":[{"case":"1.1","what":"x"}]} No: {"right":[${A}],"wrong":[]}`), undefined);
+		// (AI-146: a list nobody asked for, with entries that look like what is wrong. The next one that was asked for counts again)
+		const same = JSON.stringify({ case: '4.1', what: 'The same in both' });
+		assert.deepStrictEqual(read(`{"right":[${A} and ${B}],"wrong":[${W}],"not_tried":[],"as_before":[${same},{"case":"4.2","what":"It is "odd""},${same.replace('4.1', '4.3')}]}`), { right: [a], wrong: [w] });
+		assert.deepStrictEqual(read(`{"right":[${A} and ${B}],"as_before":[${same}],"wrong":[${W}]}`), { right: [a], wrong: [w] });
+		assert.deepStrictEqual(read(`{"right":[${A} and ${B}],"wrongs":[${W}]}`), { right: [a], wrong: [w] });
 		for (const none of ['', 'It is fine.', A, '{"right":[{"case":"1.1","quote":"a']) {
 			assert.strictEqual(read(none), undefined, none);
 		}
