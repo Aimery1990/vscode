@@ -39,6 +39,7 @@ suite('CI-322 which page belongs to which tab', () => {
 				});
 				context.emit('page', page);
 			},
+			run: (viewId: string, fn: string) => session.invokeFunctionAtOnce(viewId, fn),
 			nameOf: (viewId: string) => session.invokeFunctionRaw<string>(viewId, 'async page => page.name')
 		};
 	}
@@ -63,5 +64,15 @@ suite('CI-322 which page belongs to which tab', () => {
 		s.addView('b');
 		s.pageOf('b');
 		assert.deepStrictEqual([await s.nameOf('a'), await s.nameOf('b')], ['a', 'b']);
+	});
+
+	test('CI-356: what a script throws arrives as an Error with its message, also over the channel to the window', async () => {
+		const s = setup();
+		s.addView('a');
+		s.pageOf('a');
+		for (const fn of ['async () => { throw new Error("No such element"); }', '() => { throw new TypeError("No such element"); }', 'async () => { throw "No such element"; }']) {
+			const err = await s.run('a', fn).then(() => undefined, err => err);
+			assert.deepStrictEqual([err instanceof Error, err?.message], [true, 'No such element'], fn);
+		}
 	});
 });

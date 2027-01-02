@@ -646,7 +646,15 @@ export class PlaywrightSession extends Disposable {
 
 	private async _compileFunction(fnDef: string): Promise<(page: Page, args: unknown[]) => unknown> {
 		const vm = await import('vm');
-		return vm.compileFunction(`return (${fnDef})(page, ...args)`, ['page', 'args'], { parsingContext: vm.createContext() }) as (page: Page, args: unknown[]) => unknown;
+		const fn = vm.compileFunction(`return (${fnDef})(page, ...args)`, ['page', 'args'], { parsingContext: vm.createContext() }) as (page: Page, args: unknown[]) => unknown;
+		return async (page, args) => {
+			try {
+				return await fn(page, args);
+			} catch (err) {
+				// CI-356: an error made inside the script is no `Error` out here, and the channel would lose its message
+				throw err instanceof Error ? err : new Error(String((err as Error | undefined)?.message ?? err));
+			}
+		};
 	}
 
 	// --- Private: page matching (view ↔ page pairing) ---
