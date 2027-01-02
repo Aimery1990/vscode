@@ -30,9 +30,9 @@ const OPTIONS_WITH_VALUE = ['--user-data-dir', '--profile', '--extensions-dir', 
  * CI-310: finds `mcp` as the command in the arguments of the terminal program (without the program itself). The words
  * after it can hold keys, so they are kept apart from everything that is parsed and logged elsewhere.
  */
-export function splitMcpArgs(args: readonly string[]): { readonly before: string[]; readonly words: string[] } | undefined {
+export function splitMcpArgs(args: readonly string[], word = 'mcp'): { readonly before: string[]; readonly words: string[] } | undefined {
 	for (let i = 0; i < args.length; i++) {
-		if (args[i] === 'mcp') {
+		if (args[i] === word) {
 			return { before: args.slice(0, i), words: args.slice(i + 1) };
 		}
 		if (OPTIONS_WITH_VALUE.includes(args[i])) {

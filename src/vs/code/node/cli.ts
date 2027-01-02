@@ -18,6 +18,7 @@ import { NativeParsedArgs } from '../../platform/environment/common/argv.js';
 import { buildHelpMessage, buildStdinMessage, buildVersionMessage, NATIVE_CLI_COMMANDS, OPTIONS } from '../../platform/environment/node/argv.js';
 import { addArg, parseCLIProcessArgv } from '../../platform/environment/node/argvHelper.js';
 import { serveMcp } from '../../platform/anyagentMcpServer/node/mcpServe.js';
+import { runChromeHost } from '../../platform/chromeLink/node/chromeHost.js';
 import { getUserDataPath } from '../../platform/environment/node/userDataPath.js';
 import { splitMcpArgs, startMcpCommand } from './anyagentMcpCli.js';
 import { combineUriFlags } from './cliArgs.js';
@@ -48,6 +49,12 @@ function shouldSpawnCliProcess(argv: NativeParsedArgs): boolean {
 async function runMcp(argv: string[]): Promise<boolean> {
 	const args = argv.slice(2);
 	const appPath = process.env['VSCODE_DEV'] ? args.splice(args.findIndex(a => !a.startsWith('-')), 1) : [];
+	// CI-355: started by the user's Chrome for our extension (stdout belongs to the protocol)
+	const chrome = splitMcpArgs(args, 'chrome-host');
+	if (chrome) {
+		await runChromeHost(getUserDataPath(parseCLIProcessArgv([...argv.slice(0, 2), ...appPath, ...chrome.before]), product.nameShort), chrome.words[0], process.stdin, process.stdout);
+		return true;
+	}
 	const mcp = splitMcpArgs(args);
 	if (!mcp) {
 		return false;

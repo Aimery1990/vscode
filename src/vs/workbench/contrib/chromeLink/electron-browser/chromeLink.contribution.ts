@@ -1,0 +1,17 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Urbay Inc. All rights reserved.
+ *--------------------------------------------------------------------------------------------*/
+
+import { isMacintosh } from '../../../../base/common/platform.js';
+import { CHROME_LINK_CHANNEL, IChromeLinkService } from '../../../../platform/chromeLink/common/chromeLink.js';
+import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
+import { registerMainProcessRemoteService } from '../../../../platform/ipc/electron-browser/services.js';
+
+registerMainProcessRemoteService(IChromeLinkService, CHROME_LINK_CHANNEL);
+
+// CI-355: for the buttons in Settings (stage 4). Not in the command palette.
+if (isMacintosh) {
+	CommandsRegistry.registerCommand('_anyagent.chrome.state', accessor => accessor.get(IChromeLinkService).getState());
+	CommandsRegistry.registerCommand('_anyagent.chrome.connect', accessor => accessor.get(IChromeLinkService).connect());
+	CommandsRegistry.registerCommand('_anyagent.chrome.disconnect', accessor => accessor.get(IChromeLinkService).disconnect());
+}

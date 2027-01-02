@@ -198,7 +198,7 @@ export class AnyAgentMcpServerMain extends Disposable implements IAnyAgentMcpSer
 	}
 }
 
-function isSame(a: string, b: string): boolean {
+export function isSame(a: string, b: string): boolean {
 	const x = Buffer.from(a), y = Buffer.from(b);
 	return x.length === y.length && timingSafeEqual(x, y);
 }

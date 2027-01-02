@@ -155,6 +155,8 @@ import { ANYAGENT_WEB_CHANNEL } from '../../platform/anyagentWeb/common/anyagent
 import { ANYAGENT_MCP_SERVER_CHANNEL } from '../../platform/anyagentMcpServer/common/anyagentMcpServer.js';
 import { AnyAgentMcpServerMain } from '../../platform/anyagentMcpServer/node/anyagentMcpServerMain.js';
 import { mcpServeLaunch } from '../../platform/anyagentMcpServer/node/mcpServeLaunch.js';
+import { CHROME_LINK_CHANNEL } from '../../platform/chromeLink/common/chromeLink.js';
+import { chromeHostLaunch, chromeHostsFolder, ChromeLinkMain } from '../../platform/chromeLink/node/chromeLinkMain.js';
 
 type OSProxyConfigEvent = {
 	readonly success: boolean;
@@ -1440,6 +1442,13 @@ export class CodeApplication extends Disposable {
 		const anyagentMcpServer = disposables.add(new AnyAgentMcpServerMain(mcpEnvironment.userDataPath, mcpServeLaunch(mcpEnvironment.appRoot, mcpEnvironment.userDataPath), id => !!mcpWindows.getWindowById(id), this.logService));
 		disposables.add(mcpWindows.onDidDestroyWindow(window => anyagentMcpServer.windowGone(window.id)));
 		mainProcessElectronServer.registerChannel(ANYAGENT_MCP_SERVER_CHANNEL, ProxyChannel.fromService(anyagentMcpServer, disposables));
+
+		// CI-355: the user's own Chrome, when it was connected in Settings: one connection, shared by all windows
+		if (isMacintosh) {
+			const chromeLink = disposables.add(new ChromeLinkMain(mcpEnvironment.userDataPath, chromeHostsFolder(), chromeHostLaunch(mcpEnvironment.appRoot, mcpEnvironment.userDataPath), this.logService));
+			mainProcessElectronServer.registerChannel(CHROME_LINK_CHANNEL, ProxyChannel.fromService(chromeLink, disposables));
+			void chromeLink.start();
+		}
 
 		// Workspaces
 		const workspacesChannel = ProxyChannel.fromService(accessor.get(IWorkspacesService), disposables);
