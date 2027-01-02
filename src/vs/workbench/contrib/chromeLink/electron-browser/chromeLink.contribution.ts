@@ -3,11 +3,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isMacintosh } from '../../../../base/common/platform.js';
-import { CHROME_LINK_CHANNEL, IChromeLinkService } from '../../../../platform/chromeLink/common/chromeLink.js';
+import { CHROME_LINK_CHANNEL, CHROME_STEPS_CHANNEL, IChromeLinkService, IChromeStepsService } from '../../../../platform/chromeLink/common/chromeLink.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
-import { registerMainProcessRemoteService } from '../../../../platform/ipc/electron-browser/services.js';
+import { registerMainProcessRemoteService, registerSharedProcessRemoteService } from '../../../../platform/ipc/electron-browser/services.js';
 
 registerMainProcessRemoteService(IChromeLinkService, CHROME_LINK_CHANNEL);
+registerSharedProcessRemoteService(IChromeStepsService, CHROME_STEPS_CHANNEL);
 
 // CI-355: for the buttons in Settings (stage 4). Not in the command palette.
 if (isMacintosh) {

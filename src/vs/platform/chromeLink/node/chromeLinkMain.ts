@@ -6,7 +6,7 @@ import { randomBytes } from 'crypto';
 import { promises as fs } from 'fs';
 import { createServer, Server, Socket } from 'net';
 import { homedir } from 'os';
-import { Sequencer } from '../../../base/common/async.js';
+import { DeferredPromise, Sequencer } from '../../../base/common/async.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
@@ -15,10 +15,13 @@ import { createRandomIPCHandle } from '../../../base/parts/ipc/node/ipc.net.js';
 import { isSame } from '../../anyagentMcpServer/node/anyagentMcpServerMain.js';
 import { isRecord, readJsonLines, writeJsonLine } from '../../anyagentMcpServer/node/jsonLines.js';
 import { ILogService } from '../../log/common/log.js';
-import { CHROME_EXTENSION_ORIGIN, CHROME_HOST_NAME, CHROME_LINK_FILE, CHROME_LINK_FOLDER, ChromeLinkMessage, IChromeLinkService, IChromeLinkState } from '../common/chromeLink.js';
+import { CHROME_EXTENSION_ORIGIN, CHROME_HOST_NAME, CHROME_LINK_FILE, CHROME_LINK_FOLDER, ChromeLinkMessage, ChromeLinkRequest, IChromeLinkEvent, IChromeLinkService, IChromeLinkState, IChromePage } from '../common/chromeLink.js';
 
 /** No hello within this time: the connection is closed. */
 const HELLO_TIMEOUT_MS = 5000;
+/** The extension answers at once; an answer that never comes must not keep a step waiting. */
+const ANSWER_TIMEOUT_MS = 15_000;
+const NOT_CONNECTED = 'Chrome is not connected.';
 const LAUNCHER = 'start-from-chrome.sh';
 
 export interface IChromeHostLaunch {
@@ -42,6 +45,11 @@ export function chromeHostsFolder(): string {
 	return process.env['ANYAGENT_CHROME_HOSTS_FOLDER'] || join(homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'NativeMessagingHosts');
 }
 
+interface IProfile {
+	readonly socket: Socket;
+	extension: string;
+}
+
 /**
  * CI-355: the socket the program that Chrome starts connects to. It is only open after the user clicked Connect, which is
  * remembered by the registration file itself. Only programs of the same user can read the secret. What passes is never logged.
@@ -54,13 +62,23 @@ export class ChromeLinkMain extends Disposable implements IChromeLinkService {
 	private readonly _onCDPMessage = this._register(new Emitter<object>());
 	readonly onCDPMessage = this._onCDPMessage.event;
 
+	private readonly _onDidChangePages = this._register(new Emitter<readonly IChromePage[]>());
+	readonly onDidChangePages = this._onDidChangePages.event;
+	private readonly _onEvent = this._register(new Emitter<IChromeLinkEvent>());
+	readonly onEvent = this._onEvent.event;
+
 	private readonly _changes = new Sequencer();
 	private readonly _folder: string;
 	private readonly _file: string;
 	private _server: Server | undefined;
 	private readonly _sockets = new Set<Socket>();
-	/** The extension that is connected (the first one, when Chrome runs with several profiles). */
-	private _chrome: { readonly socket: Socket; extension: string } | undefined;
+	/** One for each profile of Chrome that is open and has the extension. */
+	private readonly _profiles: IProfile[] = [];
+	/** The one AnyAgent works with: the first one, until the user clicks the icon of the extension in another. */
+	private _chrome: IProfile | undefined;
+	private _pages: readonly IChromePage[] = [];
+	private _lastAsk = 0;
+	private readonly _asked = new Map<number, DeferredPromise<unknown>>();
 
 	constructor(
 		userDataPath: string,
@@ -112,9 +130,7 @@ export class ChromeLinkMain extends Disposable implements IChromeLinkService {
 			if (await this._isRegistered()) {
 				await fs.rm(this._file, { force: true });
 			}
-			if (this._chrome) {
-				writeJsonLine(this._chrome.socket, { bye: true });
-			}
+			this._profiles.forEach(p => writeJsonLine(p.socket, { bye: true }));
 			await this._close();
 			await fs.rm(join(this._folder, LAUNCHER), { force: true });
 			await fs.rmdir(this._folder).catch(() => { /* (it was never there) */ });
@@ -125,9 +141,55 @@ export class ChromeLinkMain extends Disposable implements IChromeLinkService {
 
 	async send(message: ChromeLinkMessage): Promise<void> {
 		if (!this._chrome) {
-			throw new Error('Chrome is not connected.');
+			throw new Error(NOT_CONNECTED);
 		}
 		writeJsonLine(this._chrome.socket, message);
+	}
+
+	async getPages(): Promise<readonly IChromePage[]> {
+		return this._pages;
+	}
+
+	async ask(request: ChromeLinkRequest): Promise<unknown> {
+		if (!this._chrome) {
+			throw new Error(NOT_CONNECTED);
+		}
+		const id = ++this._lastAsk, answer = new DeferredPromise<unknown>();
+		this._asked.set(id, answer);
+		writeJsonLine(this._chrome.socket, { ask: request, id });
+		const timer = setTimeout(() => answer.error(new Error('Chrome did not answer.')), ANSWER_TIMEOUT_MS);
+		try {
+			return await answer.p;
+		} finally {
+			clearTimeout(timer);
+			this._asked.delete(id);
+		}
+	}
+
+	/** From now on AnyAgent works with this profile. The one before gives its pages back to the user. */
+	private _use(next: IProfile | undefined): void {
+		const last = this._chrome;
+		if (last === next) {
+			return;
+		}
+		this._chrome = next;
+		if (last) {
+			this._asked.forEach(a => a.error(new Error(NOT_CONNECTED)));
+			this._setPages([]);
+			this._onEvent.fire({ gone: true });
+			if (this._profiles.includes(last)) {
+				writeJsonLine(last.socket, { yours: false });
+			}
+		}
+		if (next) {
+			writeJsonLine(next.socket, { yours: true });
+		}
+		void this._changed();
+	}
+
+	private _setPages(pages: readonly IChromePage[]): void {
+		this._pages = pages;
+		this._onDidChangePages.fire(pages);
 	}
 
 	override dispose(): void {
@@ -185,49 +247,67 @@ export class ChromeLinkMain extends Disposable implements IChromeLinkService {
 			server.close();
 		}
 		this._sockets.forEach(s => s.end());
-		this._chrome = undefined;
+		this._profiles.length = 0;
+		this._use(undefined);
 	}
 
 	private _accept(socket: Socket, secret: string): void {
-		let isIn = false;
+		let profile: IProfile | undefined;
 		const timer = setTimeout(() => socket.destroy(), HELLO_TIMEOUT_MS);
 		this._sockets.add(socket);
 		socket.on('error', () => { /* 'close' follows */ });
 		socket.on('close', () => {
 			clearTimeout(timer);
 			this._sockets.delete(socket);
-			if (this._chrome?.socket === socket) {
-				this._chrome = undefined;
-				this._log.info('[ChromeLink] Chrome is gone');
-				void this._changed();
+			const at = this._profiles.findIndex(p => p.socket === socket);
+			if (at >= 0) {
+				this._profiles.splice(at, 1);
+				if (this._chrome?.socket === socket) {
+					this._log.info('[ChromeLink] Chrome is gone');
+					this._use(this._profiles[0]);
+				}
 			}
 		});
 		readJsonLines(socket, line => {
 			if (!isRecord(line)) {
 				return socket.destroy();
 			}
-			if (!isIn) {
+			if (!profile) {
 				if (typeof line.hello !== 'string' || !isSame(line.hello, secret)) {
 					this._log.warn('[ChromeLink] a connection without the right secret was refused');
 					return socket.destroy();
 				}
-				if (this._chrome) {
-					this._log.info('[ChromeLink] a second Chrome profile wanted to connect');
-					return socket.destroy();
-				}
 				clearTimeout(timer);
-				isIn = true;
-				this._chrome = { socket, extension: '' };
-				return writeJsonLine(socket, { ready: true });
+				profile = { socket, extension: '' };
+				this._profiles.push(profile);
+				writeJsonLine(socket, { ready: true });
+				return this._chrome ? writeJsonLine(socket, { yours: false }) : this._use(profile);
 			}
-			if (this._chrome?.socket !== socket) {
+			if (line.take) {
+				return this._use(profile);
+			}
+			if (this._chrome !== profile) {
 				return;
 			}
 			if (isRecord(line.cdp)) {
 				this._onCDPMessage.fire(line.cdp);
+			} else if (Array.isArray(line.pages)) {
+				this._setPages(line.pages.filter(isRecord).filter(p => typeof p.id === 'number').map(p => ({
+					id: Number(p.id), title: String(p.title ?? ''), url: String(p.url ?? ''), visible: !!p.visible, front: !!p.front, loading: !!p.loading, loud: !!p.loud
+				})));
+			} else if (typeof line.answer === 'number') {
+				const asked = this._asked.get(line.answer);
+				void (typeof line.error === 'string' ? asked?.error(new Error(line.error)) : asked?.complete(line.value));
+			} else if (isRecord(line.opened) && typeof line.opened.id === 'number' && typeof line.opened.parent === 'number') {
+				this._onEvent.fire({ opened: { id: line.opened.id, parent: line.opened.parent } });
+			} else if (typeof line.input === 'number') {
+				this._onEvent.fire({ input: line.input });
+			} else if (line.stopped) {
+				this._log.info('[ChromeLink] the user clicked Cancel on the debugging bar');
+				this._onEvent.fire({ stopped: true });
 			} else if (typeof line.extension === 'string') {
-				this._chrome.extension = line.extension.replace(/[^\d.]/g, '').slice(0, 20);
-				this._log.info(`[ChromeLink] Chrome is connected, extension ${this._chrome.extension}`);
+				profile.extension = line.extension.replace(/[^\d.]/g, '').slice(0, 20);
+				this._log.info(`[ChromeLink] Chrome is connected, extension ${profile.extension}`);
 				void this._changed();
 			}
 		}, () => socket.destroy());

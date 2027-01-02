@@ -80,7 +80,7 @@ import { ipcSharedProcessTunnelChannelName, ISharedProcessTunnelService } from '
 import { SharedProcessTunnelService } from '../../../platform/tunnel/node/sharedProcessTunnelService.js';
 import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
 import { UriIdentityService } from '../../../platform/uriIdentity/common/uriIdentityService.js';
-import { isLinux } from '../../../base/common/platform.js';
+import { isLinux, isMacintosh } from '../../../base/common/platform.js';
 import { FileUserDataProvider } from '../../../platform/userData/common/fileUserDataProvider.js';
 import { DiskFileSystemProviderClient, LOCAL_FILE_SYSTEM_CHANNEL_NAME } from '../../../platform/files/common/diskFileSystemProviderClient.js';
 import { InspectProfilingService as V8InspectProfilingService } from '../../../platform/profiling/node/profilingService.js';
@@ -142,6 +142,8 @@ import { McpGalleryManifestIPCService } from '../../../platform/mcp/common/mcpGa
 import { IMeteredConnectionService } from '../../../platform/meteredConnection/common/meteredConnection.js';
 import { MeteredConnectionChannelClient, METERED_CONNECTION_CHANNEL } from '../../../platform/meteredConnection/common/meteredConnectionIpc.js';
 import { PlaywrightChannel } from '../../../platform/browserView/node/playwrightChannel.js';
+import { CHROME_LINK_CHANNEL, CHROME_STEPS_CHANNEL, IChromeLinkService } from '../../../platform/chromeLink/common/chromeLink.js';
+import { ChromeStepsChannel } from '../../../platform/chromeLink/node/chromeSteps.js';
 import { AgentNetworkFilterService } from '../../../platform/networkFilter/common/networkFilterService.js';
 import { ILocalGitService } from '../../../platform/git/common/localGitService.js';
 import { LocalGitService } from '../../../platform/git/node/localGitService.js';
@@ -522,6 +524,10 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		const agentNetworkFilterService = this._register(new AgentNetworkFilterService(accessor.get(IConfigurationService)));
 		const playwrightChannel = this._register(new PlaywrightChannel(this.server, accessor.get(IMainProcessService), accessor.get(ILogService), agentNetworkFilterService, accessor.get(ITelemetryService)));
 		this.server.registerChannel('playwright', playwrightChannel);
+		// The same steps in the user's own Chrome (CI-355). (It listens only where the main process has the link: macOS)
+		if (isMacintosh) {
+			this.server.registerChannel(CHROME_STEPS_CHANNEL, this._register(new ChromeStepsChannel(this.server, ProxyChannel.toService<IChromeLinkService>(accessor.get(IMainProcessService).getChannel(CHROME_LINK_CHANNEL)), accessor.get(ILogService), agentNetworkFilterService, accessor.get(ITelemetryService))));
+		}
 
 		// Local Git
 		const localGitChannel = ProxyChannel.fromService(accessor.get(ILocalGitService), this._store);

@@ -118,7 +118,7 @@ import { readNativeMessages, writeNativeMessage } from '../../node/nativeMessage
 		assert.strictEqual(c.isOver(), false, 'it waits');
 		const second = app();
 		await second.start();
-		await until('back', () => c.got.at(-1)?.link === true);
+		await until('back', () => c.got.at(-1)?.yours === true);
 
 		await second.disconnect();
 		await c.done;
@@ -126,7 +126,7 @@ import { readNativeMessages, writeNativeMessage } from '../../node/nativeMessage
 		await assert.rejects(second.send({ idle: true }), /not connected/);
 	});
 
-	test('another extension, a wrong secret and a second Chrome are not let in', async () => {
+	test('another extension and a wrong secret are not let in', async () => {
 		const main = app();
 		await main.connect();
 		const other = chrome('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/');
@@ -142,11 +142,46 @@ import { readNativeMessages, writeNativeMessage } from '../../node/nativeMessage
 			});
 			assert.strictEqual(answer, '');
 		}
+	});
+
+	test('pages, questions and answers; the profile where the user clicks takes over; the next one when it is gone', async () => {
+		const main = app();
+		await main.connect();
+		const events: object[] = [], heard: object[] = [], pages: string[] = [];
+		store.add(main.onEvent(e => events.push(e)));
+		store.add(main.onCDPMessage(m => heard.push(m)));
+		store.add(main.onDidChangePages(p => pages.push(p.map(x => `${x.id} ${x.title}`).join())));
 		const a = chrome();
-		await until('first', () => a.got.some(m => m.link === true));
+		await until('a', () => a.got.at(-1)?.yours === true);
 		const b = chrome();
-		await timeout(200);
-		assert.deepStrictEqual([b.got, b.isOver()], [[], false]);
+		await until('b waits', () => b.got.at(-1)?.yours === false);
+		b.send({ pages: [{ id: 9, title: 'of b' }] });
+		b.send({ cdp: { id: 1 } });
+		a.send({ pages: [{ id: 1, title: 'of a', url: 'https://a.example/', visible: true }, { title: 'no id' }] });
+		await until('pages', () => pages.length > 0);
+		assert.deepStrictEqual(await main.getPages(), [{ id: 1, title: 'of a', url: 'https://a.example/', visible: true, front: false, loading: false, loud: false }]);
+
+		const show = main.ask({ do: 'show', tab: 1 }), close = main.ask({ do: 'close', tab: 1 });
+		await until('asked', () => a.got.filter(m => !!m.ask).length === 2);
+		const [first, second] = a.got.filter(m => !!m.ask);
+		a.send({ answer: second.id, error: 'no' });
+		a.send({ answer: first.id, value: 5 });
+		assert.strictEqual(await show, 5);
+		await assert.rejects(close, /^Error: no$/);
+
+		a.send({ opened: { id: 2, parent: 1 } });
+		a.send({ input: 1 });
+		a.send({ stopped: true });
+		const lost = assert.rejects(main.ask({ do: 'open', on: true }), /not connected/);
+		await until('events', () => events.length === 3);
+		b.send({ take: true });
+		await until('b', () => b.got.at(-1)?.yours === true);
+		await until('a hears it', () => a.got.at(-1)?.yours === false);
+		await lost;
+		assert.deepStrictEqual([events, pages, heard], [[{ opened: { id: 2, parent: 1 } }, { input: 1 }, { stopped: true }, { gone: true }], ['1 of a', ''], []]);
+
+		b.close();
+		await until('a again', () => a.got.at(-1)?.yours === true);
 	});
 
 	test('Chrome was closed: AnyAgent hears of it', async () => {

@@ -4,11 +4,12 @@
 
 import { timeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
-import { IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { BrowserMediaAction, IBrowserMediaState } from '../../../../platform/browserView/common/browserView.js';
 import { BrowserViewUri } from '../../../../platform/browserView/common/browserViewUri.js';
 import { IPlaywrightService } from '../../../../platform/browserView/common/playwrightService.js';
+import { WebPageSteps } from '../../../../platform/chromeLink/common/chromeLink.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IBrowserViewWorkbenchService } from '../../browserView/common/browserView.js';
 
@@ -20,15 +21,22 @@ export interface IWebPlacePage {
 	readonly onDidUserInput: Event<void>;
 }
 
-/** The part of Playwright the steps of an AI use. */
-export type WebPlaceSteps = Pick<IPlaywrightService, 'getSummary' | 'invokeFunction' | 'invokeFunctionAtOnce' | 'replyToDialog' | 'replyToFileChooser' | 'isPageTracked' | 'startTrackingPage' | 'stopTrackingPage' | 'disposeSession'>;
-
 /**
  * CI-355: where the web pages are that an AI works on. What the AI may do, what asks and what is hidden is the same
  * everywhere and stays in webPagesService.ts; only what differs from browser to browser is here.
  */
 export interface IWebPagesPlace {
-	readonly steps: WebPlaceSteps;
+	readonly steps: WebPageSteps;
+	/** The pages are in the user's own Chrome. */
+	readonly inChrome: boolean;
+	/** What waits for the user is not sent when the connection to the page breaks. False: the browser sends it then. */
+	readonly keepsHeld: boolean;
+	/** Why nothing can be done on web pages now, for the AI and the user. */
+	problem(): Promise<string | undefined>;
+	/** What the AI hears when it has no page and the user has none for it; undefined: the usual words. */
+	noPage(): string | undefined;
+	/** The user stopped the AI in the browser itself. */
+	onStopped(handler: () => void): IDisposable;
 	/** All pages that are open. */
 	ids(): readonly string[];
 	has(id: string): boolean;
@@ -50,11 +58,26 @@ export interface IWebPagesPlace {
 
 /** The web pages in AnyAgent's own tabs. */
 export class BuiltInWebPages implements IWebPagesPlace {
+	readonly inChrome = false;
+	readonly keepsHeld = true;
+
 	constructor(
 		@IPlaywrightService public readonly steps: IPlaywrightService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IBrowserViewWorkbenchService private readonly views: IBrowserViewWorkbenchService,
 	) { }
+
+	async problem(): Promise<string | undefined> {
+		return undefined;
+	}
+
+	noPage(): string | undefined {
+		return undefined;
+	}
+
+	onStopped(): IDisposable {
+		return Disposable.None;
+	}
 
 	private model(id: string) {
 		return this.views.getKnownBrowserViews().get(id)?.model;

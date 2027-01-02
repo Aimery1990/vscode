@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { BrowserMediaAction, IBrowserMediaState } from '../../../../platform/browserView/common/browserView.js';
+import { WebPageSteps } from '../../../../platform/chromeLink/common/chromeLink.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import type { INotRun } from '../common/notRun.js';
 import { IPermissionAnswer, IPermissionRequest, isAllowAnswer, PermissionAsker, refusedRun } from '../common/permissionRequest.js';
@@ -16,11 +17,12 @@ import {
 	boxText, dialogOf, fitPage, hideSecrets, isAddressFromPage, IWaitingRequest, IWebTab, notSentText, openPagesLine, WEB_CLICK_TOOL, WEB_DIALOG_TOOL, WEB_GO_TOOL, WEB_KEY_TOOL, WEB_KEYS, WEB_MEDIA_TOOL, WEB_OPEN_TOOL, WEB_READ_TOOL, WEB_SELECT_TOOL, WEB_TYPE_TOOL,
 	webAddressRequest, webPageName, webRiskRequest, webSecretRequest, webSendRequest, webTookOverRequest, webUseFacts, webUseRequest
 } from '../common/webPages.js';
-import { DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_ALIVE, KEEP_HOLDING, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
+import { DROP_NO_MORE, DROP_REQUESTS, END_HOLD, FREE_REQUESTS, HIDE_ARROW, HOLD_REQUESTS, IS_ALIVE, KEEP_HOLDING, NOTHING_SENT, READ_ELEMENT, READ_SECRETS, SETTLE, SHOW_ARROW, STEPS, WAITING_REQUESTS } from '../common/webPageScripts.js';
 import { dialogRiskOf, IWebElementFacts, riskOfAddress, sendsOwnCode, signsIn, WebRisk, webRiskOf } from '../common/webRisk.js';
 import { IWebRule, savedNameOf, webRuleLine } from '../common/webRules.js';
 import { permissionRequests } from './permissionRequests.js';
-import { BuiltInWebPages, IWebPagesPlace, WebPlaceSteps } from './webPagesPlace.js';
+import { ChosenWebPages } from './webPagesChrome.js';
+import { IWebPagesPlace } from './webPagesPlace.js';
 import { IWebRulesService } from './webRulesService.js';
 
 export const IWebPagesService = createDecorator<IWebPagesService>('anyagentWebPagesService');
@@ -61,6 +63,8 @@ export interface IWebCall {
  */
 export interface IWebPagesService {
 	readonly _serviceBrand: undefined;
+	/** CI-355: the user chose to have the AI work in Chrome instead of the tabs of AnyAgent. */
+	readonly inChrome: boolean;
 	/** One step. Never throws; the steps of one chat or card run one after the other. */
 	run(call: IWebCall): Promise<IWebRun>;
 	/** The answer or the run is over: the AI's arrow goes, and what the user does on the page is no longer the AI's business. */
@@ -92,6 +96,8 @@ interface IWork {
 	ofCard: boolean;
 	/** The AI works now (an answer or a run is on its way). */
 	active: boolean;
+	/** CI-355: the user clicked Cancel on Chrome's debugging bar: no further step in this answer or run. */
+	stopped?: boolean;
 	/** The user did something on the page; `mute`: the user was asked to do it. */
 	touched: boolean;
 	mute: boolean;
@@ -111,6 +117,10 @@ interface IWork {
 	kinds: Set<WebRisk>;
 	/** The tab whose requests wait for the user when they order, pay, send, publish or delete (only while the AI does a step). */
 	holds?: string;
+	/** CI-355: this the user allowed, but it was not sent yet: the next time it goes without a question. */
+	owed?: string;
+	/** CI-355: whether what the step is done on is still there, the same; undefined: the step cannot be done a second time. */
+	isSame?: () => Promise<boolean>;
 	/** A step is under way. */
 	inStep?: boolean;
 	/** The tabs whose message boxes wait for the AI. */
@@ -122,6 +132,7 @@ interface IWork {
 }
 
 const SEEN_MAX = 300_000;
+const STOPPED_IN_CHROME = 'The user stopped you: Cancel was clicked in Chrome. Do no further step on web pages and do not try again. Say what is done and what is not.';
 const STOPPED = 'The run was stopped. What this step was asked to do on the page may be done or not.';
 
 type WebElement = IWebElementFacts & { readonly secret: boolean; readonly field?: string };
@@ -130,7 +141,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	declare readonly _serviceBrand: undefined;
 
 	private readonly place: IWebPagesPlace;
-	private readonly playwright: WebPlaceSteps;
+	private readonly playwright: WebPageSteps;
 	private readonly works = new Map<string, IWork>();
 	private readonly steps = new SequencerByKey<string>();
 
@@ -139,8 +150,9 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		@IWebRulesService private readonly rules: IWebRulesService,
 	) {
 		super();
-		this.place = instantiation.createInstance(BuiltInWebPages);
+		this.place = this._register(instantiation.createInstance(ChosenWebPages));
 		this.playwright = this.place.steps;
+		this._register(this.place.onStopped(() => this.works.forEach(w => { w.stopped = w.active; })));
 		// a click that opens a new tab: the AI goes on there
 		this._register(this.place.onOpened((id, parent) => {
 			const work = [...this.works.values()].find(w => w.active && w.tabs.at(-1) === parent);
@@ -160,6 +172,10 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return this.place.isVisible(parent);
 		}));
 		this._register(toDisposable(() => this.works.forEach(w => w.listeners.forEach(l => l.dispose()))));
+	}
+
+	get inChrome(): boolean {
+		return this.place.inChrome;
 	}
 
 	hasPage(key: string): boolean {
@@ -267,12 +283,23 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 	run(call: IWebCall): Promise<IWebRun> {
 		return this.steps.queue(call.key, async () => {
 			const work = this.workOf(call.key);
+			if (call.token.isCancellationRequested) {
+				return failed(STOPPED);
+			}
 			work.active = true;
 			work.ofCard = call.asker === 'card';
 			try {
-				return await this.step(call, work);
+				const problem = work.stopped ? undefined : await this.place.problem();
+				const r = problem ? failed(problem) : work.stopped ? undefined : await this.step(call, work);
+				// (the answer of a step that the user stopped is about a page that is no longer there for the AI)
+				return !r || work.stopped ? stoppedInChrome() : r;
 			} catch (err) {
-				return failed(call.token.isCancellationRequested ? STOPPED : hideSecrets(err instanceof Error ? err.message : String(err), [...work.secrets]));
+				return work.stopped ? stoppedInChrome() : failed(call.token.isCancellationRequested ? STOPPED : hideSecrets(err instanceof Error ? err.message : String(err), [...work.secrets]));
+			} finally {
+				if (!work.active && !work.holds) {
+					// (it was ended while this step was still on its way)
+					await this.playwright.disposeSession(sessionOf(call.key)).catch(() => undefined);
+				}
 			}
 		});
 	}
@@ -298,6 +325,8 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			return;
 		}
 		work.active = false;
+		work.stopped = false;
+		work.owed = undefined;
 		await this.closeBoxes(key);
 		// ("Allow once" on a card is for its run, in Agent Central for the chat)
 		work.allowed &&= !work.ofCard;
@@ -353,6 +382,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 	private async step(call: IWebCall, work: IWork): Promise<IWebRun> {
 		const { name, args, token } = call;
+		work.isSame = undefined;
 		const text = (k: string) => typeof args[k] === 'string' ? args[k] as string : '';
 		const base = () => ({ id: generateUuid(), key: call.key, asker: call.asker, who: call.who, tool: name, args });
 		/** Asks; undefined: allowed. */
@@ -458,7 +488,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 
 		const id = this.pageOf(work);
 		if (!id) {
-			return failed(`No web page is open for you. Open one with ${WEB_OPEN_TOOL}.`);
+			return failed(this.place.noPage() ?? `No web page is open for you. Open one with ${WEB_OPEN_TOOL}.`);
 		}
 		const notAllowed = await mayUse(this.about(id).url);
 		if (notAllowed) {
@@ -592,7 +622,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 			// (the page can have changed while the question was open)
 			const after = await this.playwright.invokeFunctionAtOnce<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key).catch(() => undefined);
-			if (!after || after.url !== facts.url || after.goes !== facts.goes || after.names.join('\n') !== facts.names.join('\n')) {
+			if (!after || !isSameElement(facts, after)) {
 				return failed(`Not done: the page changed while the question was open. Read it again with ${WEB_READ_TOOL}.`);
 			}
 		}
@@ -602,6 +632,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		if (at) {
 			await this.playwright.invokeFunctionAtOnce(sessionOf(call.key), id, SHOW_ARROW, at).catch(() => undefined);
 		}
+		work.isSame = async () => isSameElement(facts, await this.playwright.invokeFunctionAtOnce<WebElement>(sessionOf(call.key), id, READ_ELEMENT, at, key));
 		switch (name) {
 			case WEB_CLICK_TOOL: return this.act(call, work, id, STEPS.click, at, args.double === true);
 			case WEB_TYPE_TOOL:
@@ -624,7 +655,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 			}
 		}
 		if (!tabs.length) {
-			return failed('The user has no web page open in AnyAgent. Give the address as "url", or ask the user which page to use.');
+			return failed(this.place.noPage() ?? 'The user has no web page open in AnyAgent. Give the address as "url", or ask the user which page to use.');
 		}
 		tabs.sort((a, b) => Number(b.visible) - Number(a.visible));
 		let id = tabs[0].id;
@@ -771,8 +802,7 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 		work.isCancelled = false;
 		let notSent: IWebRun | undefined, asked = false;
 		try {
-			const done = step();
-			const over = done.then(() => true, () => true);
+			let done = step(), over = done.then(() => true, () => true);
 			for (let isOver = false; ;) {
 				isOver ||= await this.stoppable(call.token, Promise.race([over, timeout(150).then(() => false)]));
 				// (it cannot be read while a message box is open or when the tab was closed)
@@ -781,14 +811,40 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 					notSent ??= { text: notSentText(now.dropped[0], 'A message box was open, so the user could not be asked.'), isError: true };
 				}
 				const first = now?.waiting[0];
-				if (first) {
+				const what = first && `${first.risk} ${first.method} ${first.host}${first.path}`;
+				if (first && what === work.owed) {
+					work.owed = undefined;
+					work.kinds.add(first.risk);
+				} else if (first) {
 					asked = true;
+					if (!this.place.keepsHeld) {
+						// it is stopped before the question, and the step is done again after the OK: so it is never sent without one
+						await this.playwright.invokeFunctionAtOnce(session, id, DROP_REQUESTS).catch(() => undefined);
+					}
 					const request = webSendRequest({ id: generateUuid(), key: call.key, asker: call.asker, who: call.who, tool: call.name, args: call.args }, { ...first, path: hideSecrets(first.path, [...work.secrets]) }, this.about(id));
 					work.waiting = request.id;
 					const alive = disposableWindowInterval(mainWindow, () => { void this.playwright.invokeFunctionAtOnce(session, id, KEEP_HOLDING).catch(() => undefined); }, 1500);
 					const a = await call.ask?.(request).finally(() => { work.waiting = undefined; alive.dispose(); });
 					if (a && isAllowAnswer(a) && !call.token.isCancellationRequested) {
 						work.kinds.add(first.risk);
+						if (!this.place.keepsHeld) {
+							await this.stoppable(call.token, over);
+							await this.playwright.invokeFunctionAtOnce(session, id, DROP_NO_MORE, [...work.kinds]).catch(() => undefined);
+							if (!await work.isSame?.().catch(() => false)) {
+								work.owed = what;
+								break;
+							}
+							done = step();
+							// (only when it is sure: with a message box open the page cannot be asked, and it can have been sent)
+							over = done.then(async r => {
+								if (r.error && await this.playwright.invokeFunctionAtOnce<boolean>(session, id, NOTHING_SENT).catch(() => false)) {
+									work.owed = what;
+								}
+								return true;
+							}, () => true);
+							isOver = false;
+							continue;
+						}
 					} else {
 						const no = a ? refusedRun(request, isAllowAnswer(a) ? { answer: 'cancelled' } : a) : undefined;
 						notSent = { text: notSentText(first, a?.answer === 'timeout' ? 'The user did not answer.' : 'The user did not allow it.'), isError: true, notRun: no?.notRun ?? { by: 'setting' } };
@@ -799,6 +855,9 @@ export class WebPagesService extends Disposable implements IWebPagesService {
 				}
 			}
 			const result = await this.stoppable(call.token, done);
+			if (work.owed && !notSent) {
+				notSent = { text: 'The user allows what the page wanted to send, but it was stopped before the question and was NOT sent yet. Do the same on the page again from its first click: then it is sent without a question.', isError: true };
+			}
 			if (asked && this.pageOf(work) === id) {
 				// (the page as it is after the answer)
 				await this.stoppable(call.token, this.playwright.invokeFunctionAtOnce(session, id, SETTLE).catch(() => undefined));
@@ -877,9 +936,16 @@ function withNotSent(run: IWebRun, notSent: IWebRun | undefined): IWebRun {
 
 const sessionOf = (key: string) => `anyagent-web:${key}`;
 
+const isSameElement = (a: WebElement, b: WebElement) => a.url === b.url && a.goes === b.goes && a.names.join('\n') === b.names.join('\n');
+
 /** The first lines of an error of a step: the rest repeats the page. */
 function shortError(error: string): string {
 	return error.length > 1500 ? `${error.slice(0, 1500)}...` : error;
+}
+
+/** The user did it: no error of the page, and nothing to try again. */
+function stoppedInChrome(): IWebRun {
+	return { ...failed(STOPPED_IN_CHROME), notRun: { by: 'user' } };
 }
 
 function failed(text: string): IWebRun {

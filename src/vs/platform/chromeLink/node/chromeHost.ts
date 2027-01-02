@@ -56,7 +56,6 @@ export async function runChromeHost(userDataPath: string, origin: string | undef
 			break;
 		}
 		socket = open.socket;
-		writeNativeMessage(output, { link: true });
 		await open.closed;
 		socket = undefined;
 		if (!isOver) {
@@ -91,6 +90,8 @@ async function reach(file: string, onLine: (line: Record<string, unknown>) => vo
 				onLine(line);
 			} else if (isRecord(line) && line.ready) {
 				isReady = true;
+				// (before anything AnyAgent says)
+				onLine({ link: true });
 				resolve(true);
 			}
 		}, () => socket.destroy());

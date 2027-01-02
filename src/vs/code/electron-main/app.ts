@@ -1446,7 +1446,9 @@ export class CodeApplication extends Disposable {
 		// CI-355: the user's own Chrome, when it was connected in Settings: one connection, shared by all windows
 		if (isMacintosh) {
 			const chromeLink = disposables.add(new ChromeLinkMain(mcpEnvironment.userDataPath, chromeHostsFolder(), chromeHostLaunch(mcpEnvironment.appRoot, mcpEnvironment.userDataPath), this.logService));
-			mainProcessElectronServer.registerChannel(CHROME_LINK_CHANNEL, ProxyChannel.fromService(chromeLink, disposables));
+			const chromeLinkChannel = ProxyChannel.fromService(chromeLink, disposables);
+			mainProcessElectronServer.registerChannel(CHROME_LINK_CHANNEL, chromeLinkChannel);
+			sharedProcessClient.then(client => client.registerChannel(CHROME_LINK_CHANNEL, chromeLinkChannel));
 			void chromeLink.start();
 		}
 

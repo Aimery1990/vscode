@@ -51,7 +51,7 @@ import { answeredByConclusion, notDoneItems, unfixedChangesText } from '../commo
 import { aiAgentLiveRuns, IAiAgentLiveRun } from './aiAgentLiveRuns.js';
 import type { IMcpToolsService } from './mcpToolsService.js';
 import type { IWebPagesService } from './webPagesService.js';
-import { isWebTool, WEB_GROUP, WEB_TOOL_DEFS, WEB_USE_PERMISSION, webPromptBlock } from '../common/webPages.js';
+import { isWebTool, WEB_GROUP, WEB_USE_PERMISSION, webPromptBlock, webToolDefs } from '../common/webPages.js';
 import type { ISkillAllowance } from '../../../../platform/skills/common/skills.js';
 import type { ISkillSet } from '../../skills/common/skillsService.js';
 import { READ_SKILL_TOOL, READ_SKILL_TOOL_DEF } from '../../skills/common/skillText.js';
@@ -573,7 +573,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const webTicked = c.agentTools.includes(WEB_USE_PERMISSION);
 	const web = webTicked || deps.askPermission ? deps.web : undefined;
 	if (web) {
-		tools.push(...WEB_TOOL_DEFS);
+		tools.push(...webToolDefs(web.inChrome));
 	}
 	if (input.skills) {
 		tools.push({ ...READ_SKILL_TOOL_DEF, group: 'core' });
@@ -637,7 +637,7 @@ export async function openCardRun(deps: IAiAgentCardDeps, input: IAiAgentCardRun
 	const ownSystemPrompt = buildAiAgentSystemPrompt({ ...input, config: c }, tools.map(t => t.name).filter(n => n !== SUBMIT_FINAL_ANSWER_TOOL && n !== GOAL_NOT_REACHED_TOOL), deps.coding?.context.allowedFolders, projectOverview,
 		modelIdentityLine({ model: model.provider.model, keyName: model.credential?.name, providerId: model.provider.providerId, ownServer: isOwnServerKey(model.credential), auto: !c.targetModel?.trim() && c.agentAutoModel }), deps.coding?.context.readFolders,
 		{ readOnlyFolders: deps.coding?.context.readOnlyFolders, programsLimited: isMacintosh && !!deps.coding?.context.limit });
-	let systemPrompt = [ownSystemPrompt, mcp?.prompt, web ? webPromptBlock(webTicked) : ''].filter(Boolean).join('\n\n');
+	let systemPrompt = [ownSystemPrompt, mcp?.prompt, web ? webPromptBlock(webTicked, web.inChrome) : ''].filter(Boolean).join('\n\n');
 	// (a round that never got them does not lose them for the next Continue)
 	const pointsId = restore?.id ?? input.resume?.restorePoints;
 	const withPoints = <T extends IAiAgentProgress | undefined>(p: T): T => p && pointsId ? { ...p, restorePoints: pointsId } : p;

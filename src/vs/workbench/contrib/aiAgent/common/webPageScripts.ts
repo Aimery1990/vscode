@@ -159,7 +159,8 @@ export const HOLD_REQUESTS = `async (page, allowed) => {
 			const parts = at.path.split('/').filter(p => p && !isId.test(p));
 			let risk = riskOf(method, parts);
 			if (!risk && method === 'POST' && /^(?:graphql|gql)$/i.test(parts[parts.length - 1] || '')) { try { risk = inGraphql(q.postData() || ''); } catch { } }
-			if (!risk || w.allowed.includes(risk)) { return go(); }
+			if (!risk) { return go(); }
+			if (w.allowed.includes(risk)) { w.sent = true; return go(); }
 			const r = { route, risk, method, host: at.host, path: at.path };
 			// (sent just before the message box opened; what comes later comes after its answer and waits)
 			if (w.drop || Date.now() - w.boxAt < 300) { w.dropped.push(r); return w.no(route); }
@@ -212,6 +213,12 @@ export const WAITING_REQUESTS = `async (page, allowed) => {
 
 /** (page): what waits is not sent, nor what comes until the step is over. */
 export const DROP_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.drop = true; w.waiting.splice(0).forEach(r => w.no(r.route)); } }`;
+
+/** (page, allowed): what was stopped before the question may come again; now it is sent. */
+export const DROP_NO_MORE = `async (page, allowed) => { const w = page.__anyagentHold; if (w) { w.allowed = allowed; w.drop = false; w.dropped = []; w.sent = false; } }`;
+
+/** (page): nothing the user allowed was sent since then. */
+export const NOTHING_SENT = `async (page) => { const w = page.__anyagentHold; return !!w && w.sent === false; }`;
 
 /** (page): the user works on the page now: what comes from now on is the user's. */
 export const FREE_REQUESTS = `async (page) => { const w = page.__anyagentHold; if (w) { w.off = true; } }`;

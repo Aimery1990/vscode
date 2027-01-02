@@ -32,6 +32,7 @@ import { setRequestCopy } from './plainRequestView.js';
 import { CodingToolsService, ICodingToolsService } from './codingToolsService.js';
 import { IOldRunProtection } from './oldRunProtection.js';
 import { IMcpToolsService, McpToolsService } from './mcpToolsService.js';
+import { WEB_BROWSER_SETTING } from '../common/webPages.js';
 import { IWebPagesService, WebPagesService } from './webPagesService.js';
 import { IWebRulesService, WebRulesService } from './webRulesService.js';
 import { setTicketChangeGuard } from '../../workspacesExplorer/browser/ticketChangeRecorder.js';
@@ -116,6 +117,15 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			description: localize('anyagentAgentCentralCoding.web', "Agent Central may run Browser components and HTTP requests that send data (POST, PUT, PATCH, DELETE), which can change things on web servers (the same as \"Web requests\" on an AI Agent card). Reading with GET is always allowed.")
+		},
+		// CI-355: the choice comes into Settings with the page that connects Chrome (stage 4)
+		[WEB_BROWSER_SETTING]: {
+			type: 'string',
+			enum: ['builtIn', 'chrome'],
+			default: 'builtIn',
+			included: false,
+			scope: ConfigurationScope.APPLICATION,
+			description: localize('anyagentAgentCentralCoding.webBrowser', "Where the AI works on web pages: in the tabs of AnyAgent, or in your own Chrome.")
 		}
 	}
 });

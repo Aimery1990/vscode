@@ -53,7 +53,7 @@ import { IReaderMaterialProvider, IReaderMaterialSend, READER_MATERIAL_TOOL, REA
 import { ISkillSet, ISkillsService } from '../../skills/common/skillsService.js';
 import { isMcpToolName, MCP_USE_PERMISSION } from '../../aiAgent/common/mcpTools.js';
 import { IWebPagesService } from '../../aiAgent/browser/webPagesService.js';
-import { isWebTool, WEB_GROUP, WEB_READ_TOOL, WEB_TOOL_DEFS, webPageNowLine, webPromptBlock } from '../../aiAgent/common/webPages.js';
+import { isWebTool, WEB_GROUP, WEB_READ_TOOL, webPageNowLine, webPromptBlock, webToolDefs } from '../../aiAgent/common/webPages.js';
 import { DEFAULT_AI_AGENT_PERMISSIONS, PERMISSION_IDS_FOR_AI, permissionsOfTool } from '../../aiAgent/common/aiAgentToolGroups.js';
 import { PROTECTED_PLACE_TEXT } from '../../aiAgent/common/aiAgentGuard.js';
 import { placeOutsideAll, plainPath } from '../../aiAgent/common/realPlaces.js';
@@ -8519,7 +8519,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 		}
 		// DEMOW-0159: a material adds its one tool (search the whole file, read the pages it names); no material, no tool
-		const allTools = [...ownTools, ...(material ? [{ ...READER_MATERIAL_TOOL_DEF, group: 'core' }] : []), ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? [], ...webPages ? WEB_TOOL_DEFS : []];
+		const allTools = [...ownTools, ...(material ? [{ ...READER_MATERIAL_TOOL_DEF, group: 'core' }] : []), ...(skills?.folders.length && think.tools ? [{ ...READ_SKILL_TOOL_DEF, group: 'core' }] : []), ...mcp?.tools.map(t => t.tool) ?? [], ...webPages ? webToolDefs(webPages.inChrome) : []];
 		// CI-218: the tool groups this answer sends (the focus, the settings, the groups this chat asked for or used); not
 		// for Quick (no tools, so no anyagent_tool_help either)
 		const chatSession = options.chatSessionId ? this.sessions.find(s => s.id === options.chatSessionId) : undefined;
@@ -8577,7 +8577,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		// "Standard can look it up") and no tools; Standard / Deep the whole prompt with the identity line (CI-215)
 		const levelParts = centralRequestParts(think.level, { fullSystemPrompt: systemPrompt, identity, languageRule, tools, request: userText, context: [intentContextOf(options.history), webNow].filter(Boolean).join('\n\n') || undefined });
 		// CI-341: while he talks the model thinks as little as it can, whatever the chat's Thinking says
-		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true), pageNow ?? webPages!.pageName(`central:${options.chatSessionId}`), openPages), answerChecks: false } : {}) } : levelParts;
+		const parts = options.takeSpoken && think.tools ? { ...levelParts, effort: thinkingSettings('quick').effort, ...(talksOnPage ? { systemPrompt: talkOnPagePrompt(identity, languageRule, webPromptBlock(true, webPages?.inChrome), pageNow ?? webPages!.pageName(`central:${options.chatSessionId}`), openPages), answerChecks: false } : {}) } : levelParts;
 		systemPrompt = parts.systemPrompt;
 		const claimGuard = options.extras?.claimGuard ?? new AgentCentralClaimGuard();
 		// CI-205: the reference check of the AI Agent card (CI-201): the answer's paths and code names are looked up in the
@@ -8640,7 +8640,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			systemPrompt += `\n\n${mcp.prompt}`;
 		}
 		if (webPages && !talksOnPage) {
-			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart)}${pageNow ? `\n${webPageNowLine(pageNow)}` : ''}${openPages && webToolsAtStart ? `\n${openPages}` : ''}`;
+			systemPrompt += `\n\n${webPromptBlock(webToolsAtStart, webPages?.inChrome)}${pageNow ? `\n${webPageNowLine(pageNow)}` : ''}${openPages && webToolsAtStart ? `\n${openPages}` : ''}`;
 		}
 		if (skills?.prompt) {
 			systemPrompt += `\n\n${skills.prompt}`;
