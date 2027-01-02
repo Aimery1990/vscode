@@ -10,7 +10,8 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { renderMarkdown } from '../../../../base/browser/markdownRenderer.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { readerKindForFileName, ReaderKind } from '../common/reader.js';
-import { openPdfDocument, IPdfDocument, IPdfJsLib, IPdfPage } from './media/pdfjsLoader.js';
+import { openPdfDocument, IPdfDocument, IPdfJsLib } from './media/pdfjsLoader.js';
+import { buildPdfTextLayer, findPdfPassage, isPdfPageSelected, markPdfPassage, PDF_TEXT_LAYER_CLASS, PdfSelection } from './readerPdfTextLayer.js';
 import { IMaterialPosition } from './readerMaterial.js';
 
 // The view builds its DOM and measures it (the page hosts, the scrolling box, the line bands); the look of
@@ -90,14 +91,8 @@ export class ReaderDocumentView extends Disposable {
 	/** True while the code moves scrollTop itself (stepPdfPageTo / setPdfZoom): the scroll listener
 	 *  then must NOT recompute the page, so the two never fight over the page number (DEMOW-0126). */
 	private pdfScrollGuard = false;
-	/** True while a mouse drag is under way in the PDF view: the scroll handler then does NOT re-render
-	 *  the pages, so a redraw cannot replace the nodes the selection lives on and drop it (DEMOW-0125). */
-	private pdfDragUnderWay = false;
-	/** DEMOW-0159 card 8b: the word span a PDF drag started on and whether it has moved to another word yet. The drag
-	 *  sets the selection from the anchor word to the word under the pointer, so the selection only ever reaches the
-	 *  word the pointer stands on (never a whole paragraph or page) and comes back smaller when the pointer does. */
-	private pdfDragAnchor: HTMLElement | undefined;
-	private pdfDragMoved = false;
+	/** The selection with the mouse on the open PDF. */
+	private pdfSelection: PdfSelection | undefined;
 	/** The pixel width one PDF page is drawn at right now (the column width at zoom 1, times the zoom
 	 *  factor; DEMOW-0133). 0 before a PDF laid a page out. */
 	private pdfPageWidth = 0;
@@ -217,9 +212,7 @@ export class ReaderDocumentView extends Disposable {
 		}
 		this.pageLabel.style.display = 'none';
 		this.pdfScrollGuard = false; // a new document starts with the guard down (openPdf then sets page and zoom)
-		this.pdfDragUnderWay = false; // a drag of the old document is over with it
-		this.pdfDragAnchor = undefined;
-		this.pdfDragMoved = false;
+		this.pdfSelection = undefined; // disposed with the listeners above
 		this.pdfDoc = undefined;
 		// a pending column-resize re-layout of a previous document is cancelled (DEMOW-0133)
 		if (this.pdfLayoutTimer !== undefined) {
@@ -426,88 +419,10 @@ export class ReaderDocumentView extends Disposable {
 					}
 				});
 			}, { passive: true }));
-			// A real mouse drag over the pages sets the drag flag so the scroll handler does NOT release the
-			// canvases it already drew mid-drag (a redraw would replace the nodes the selection lives on and
-			// drop it, DEMOW-0125); the pages near the viewport are still drawn during the drag so a scroll
-			// while dragging shows a drawn page and not a blank one (DEMOW-0138). DEMOW-0159 card 8b: what the
-			// release picks up now follows the number of clicks (the event's `detail`): a SINGLE click leaves
-			// the empty selection the browser makes for a click (no text is selected, an old selection goes);
-			// a DOUBLE click picks the one WORD under the pointer; a TRIPLE click picks the whole LINE band.
-			// A DRAG sets the selection from the word it started on to the word under the pointer (the whole word spans
-			// between), so a drag from the middle of one word to the middle of another selects exactly the words between,
-			// across lines too; a pointer in a gap or the page margin keeps the selection of the last word it was on.
-			// None of the listeners calls stopPropagation; the press prevents the browser's own drag selection so the
-			// word-snapped range below is the selection of the drag.
-			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_DOWN, e => {
-				this.pdfDragUnderWay = true;
-				// DEMOW-0159 card 8b: the drag sets the selection itself (the anchor word to the word under the pointer),
-				// so the browser's own character-by-character drag selection (which ends mid-word and can run past the
-				// line) is not wanted: the default press action is prevented and the range is set while the pointer moves.
-				(e as MouseEvent).preventDefault();
-				// DEMOW-0159 card 8b: the word the drag starts on (the closest word of the line when the press is in the
-				// blank of a line); a drag from the page margin without a line under it starts with no anchor and picks
-				// one up when the pointer reaches a word
-				this.pdfDragAnchor = pdfWordAtPoint(e.target, e.clientX, e.clientY);
-				this.pdfDragMoved = false;
-			}));
-			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_MOVE, e => {
-				// DEMOW-0159 card 8b: while the drag runs with the button pressed, the selection is set from the anchor
-				// word to the word under the pointer (the whole spans between, the spaces of the lines included): the
-				// selection only ever reaches the word the pointer stands on. A pointer in the gap between two lines or
-				// in the page margin keeps the selection of the last word it was on - it does not jump to another line.
-				const me = e as MouseEvent;
-				if (!this.pdfDragUnderWay || !(me.buttons & 1)) {
-					return; // no drag of this page is under way, or the button is not pressed: nothing to follow
-				}
-				const word = pdfWordAtPoint(e.target, me.clientX, me.clientY);
-				if (!word) {
-					return; // not on a line of the page: the selection stays where it was
-				}
-				if (!this.pdfDragAnchor || !this.pdfDragAnchor.isConnected) {
-					this.pdfDragAnchor = word; // a redraw replaced the anchor node: the drag starts here again
-				}
-				// the drag always holds a selection while it runs: the anchor word up to the word under the pointer (the
-				// same word when the pointer has not left it yet), so dragging within one word selects that word and a
-				// drag that is still over the anchor word is a drag, not a click
-				this.pdfDragMoved = true;
-				selectSpanRange(this.pdfDragAnchor, word);
-			}));
-			// a press that starts in the document and is RELEASED outside it (over the notes pane, the chat or
-			// the toolbar) never fires MOUSE_UP on `host`, so the drag flag would stay up for the rest of the
-			// session and the far canvases would never be released again (DEMOW-0138). The window-level listener
-			// ends the drag on any release; the pages then render once more through onPdfMouseUp. A release
-			// outside the document has no word or line under it, so it only ends the drag.
-			this.docDisposables.add(DOM.addDisposableListener(mainWindow, DOM.EventType.MOUSE_UP, e => {
-				if (!this.pdfDragUnderWay) {
-					return; // no drag of this document is under way
-				}
-				const detail = typeof (e as MouseEvent).detail === 'number' ? (e as MouseEvent).detail : 1;
-				this.pdfDragUnderWay = false;
-				if (detail >= 3) {
-					// a triple click: the whole line band under the pointer
-					const band = pdfBandAtPoint(e.target, e.clientX, e.clientY);
-					if (band) {
-						snapSelectionToBand(band);
-					}
-				} else if (detail === 2) {
-					// a double click: the one word under the pointer (a press in the blank of a line takes the
-					// closest word of that line, so the click still lands on a word)
-					const word = pdfWordAtPoint(e.target, e.clientX, e.clientY);
-					if (word) {
-						snapSelectionToBand(word);
-					}
-				}
-				// detail 1: a single click leaves nothing selected (the browser's click collapses the selection, an old
-				// selection of the page goes); a drag keeps the word range the drag set while it ran
-				if (detail === 1 && !this.pdfDragMoved) {
-					try {
-						mainWindow.getSelection()?.removeAllRanges();
-					} catch { /* no selection here */ }
-				}
-				this.pdfDragAnchor = undefined;
-				this.pdfDragMoved = false;
-				this.onPdfMouseUp();
-			}));
+			// the browser selects the text itself; `PdfSelection` helps it where the pointer stands on no text. While the
+			// button is held no page is released, so the selection keeps the text it stands on (DEMOW-0125, DEMOW-0138)
+			this.pdfSelection = this.docDisposables.add(new PdfSelection(host, this.content, () => this.pdfPageHosts, () => this.onPdfMouseUp()));
+			this.docDisposables.add(DOM.addDisposableListener(host, DOM.EventType.MOUSE_DOWN, () => markPdfPassage(this.pdfPageHosts, [])));
 			// a right-click on a PDF page opens the Reader menu even without a selection: the line under
 			// the pointer is selected first, so the four actions always have text to act on
 			// (DEMOW-0134 item 3). The page number is the host's own, so the menu knows the page.
@@ -750,54 +665,6 @@ export class ReaderDocumentView extends Disposable {
 		});
 	}
 
-	/** Lays the transparent text layer of one page into `textLayer`: the Reader's own line-grouping layout
-	 *  `renderTextLayerSafe` gives every text line of the page a full-width band, so a press and drag
-	 *  anywhere on the line - on a word or in the blank beside it - picks up that line and nothing of the
-	 *  next (DEMOW-0134). The loaded pdfjs library is still probed: a bundle that does not export its own
-	 *  `renderTextLayer` keeps working through the same layout, and a page with no text items gets the
-	 *  library's transparent layer over its canvas. Both paths set the container to absolute / inset 0 /
-	 *  pointer-events auto with transparent spans and `--scale-factor` = viewport.scale, so the layer
-	 *  covers the canvas of the same page (DEMOW-0125). Throws when the layer cannot be built; the
-	 *  caller's catch shows a plain-language error. */
-	private async layoutPdfTextLayer(
-		page: IPdfPage,
-		textLayer: HTMLElement,
-		viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number } },
-	): Promise<void> {
-		// the container carries the scale pdfjs reads for its layer; the words stay transparent over the canvas
-		textLayer.style.position = 'absolute';
-		textLayer.style.inset = '0';
-		textLayer.style.overflow = 'hidden';
-		textLayer.style.pointerEvents = 'auto';
-		textLayer.style.setProperty('--scale-factor', String(viewport.scale));
-
-		const pdfjs = (mainWindow as { pdfjsLib?: IPdfJsLib }).pdfjsLib;
-		const textContent = await page.getTextContent();
-		// DEMOW-0134: the Reader's own line-grouping layout is used for every PDF page. pdfjs' renderTextLayer
-		// puts the word spans straight into the layer box with no line bands, so a press in the blank at the
-		// left or right of a line lands on the box and selects no words at all; the Reader's layout gives every
-		// line a full-width band, so a drag anywhere on the line - on a word or in the blank beside it -
-		// selects that line and nothing of the next. The library is still probed: a bundle that does not
-		// export renderTextLayer keeps working through the same layout (the fallback below).
-		const scale = viewport.scale ?? 1;
-		const textViewport = {
-			width: viewport.width,
-			height: viewport.height,
-			scale,
-			convertToViewportPoint: (x: number, y: number) => [x * scale, viewport.height - y * scale],
-		};
-		await renderTextLayerSafe(textContent, textLayer, textViewport);
-		if (pdfjs && typeof pdfjs.renderTextLayer === 'function' && textLayer.children.length === 0) {
-			// the layer is empty only when the page has no text items; the library's own layer is then used
-			// so a page without words still gets a (transparent) layer over its canvas
-			await pdfjs.renderTextLayer({
-				textContentSource: textContent,
-				container: textLayer,
-				viewport: { width: viewport.width, height: viewport.height, scale, rawDims: viewport.rawDims },
-			});
-		}
-	}
-
 	private async renderPdfRange(host: HTMLElement, pdf: IPdfDocument, from: number, to: number, token: number): Promise<void> {
 		for (let i = from; i <= to; i++) {
 			const pageHost = this.pdfPageHosts[i - 1];
@@ -838,7 +705,7 @@ export class ReaderDocumentView extends Disposable {
 				for (const child of [...pageHost.children]) {
 					if (DOM.isHTMLElement(child) && child.tagName === 'CANVAS') {
 						canvas = child as HTMLCanvasElement;
-					} else if (DOM.isHTMLElement(child) && child.classList.contains('reader-pdf-textlayer')) {
+					} else if (DOM.isHTMLElement(child) && child.classList.contains(PDF_TEXT_LAYER_CLASS)) {
 						textLayer = child;
 					}
 				}
@@ -868,34 +735,9 @@ export class ReaderDocumentView extends Disposable {
 					// its half-done nodes in front of the user
 					appendTo(pageHost, canvas);
 				}
-				if (!textLayer) {
-					textLayer = DOM.$('div.reader-pdf-textlayer');
-				}
-				textLayer.style.position = 'absolute';
-				textLayer.style.inset = '0';
-				textLayer.style.overflow = 'hidden';
-				// pdfjs' text layer reads this CSS variable and requires it to equal viewport.scale
-				textLayer.style.setProperty('--scale-factor', String(viewport.scale));
-				// the text layer covers exactly the canvas of the same page (no separate transform, so
-				// the selection sits on the words shown and layerRect equals the canvas rect)
-				textLayer.style.width = canvas.style.width;
-				textLayer.style.height = canvas.style.height;
-				// a transparent layer over the canvas: the mouse selection lands on these spans
-				textLayer.style.opacity = '1';
-				textLayer.style.pointerEvents = 'auto';
-				// the page counts as rendered only after the text layer is laid out (the spans exist)
-				// The layer uses the DISPLAYED size: the canvas is drawn at drawScale (the page width
-				// divided by the PDF page width), so the layer's coordinates use the same effective
-				// scale and the transparent words sit exactly over the words the canvas draws
-				// (DEMOW-0125: an aligned text layer; with the raw viewport scale the words landed
-				// right of and below the canvas).
-				const displayViewport = {
-					width: canvas.width,
-					height: canvas.height,
-					scale: renderScale,
-					rawDims: renderViewport.rawDims,
-				};
-				await this.layoutPdfTextLayer(page, textLayer, displayViewport);
+				// the transparent text over the page carries the selection; it is laid out at the scale of the canvas
+				textLayer ??= DOM.$(`div.${PDF_TEXT_LAYER_CLASS}`);
+				await buildPdfTextLayer((mainWindow as { pdfjsLib?: IPdfJsLib }).pdfjsLib, page, textLayer, renderViewport);
 				if (token !== this.pdfRenderToken || !pageHost.isConnected) {
 					continue; // a document switch or a newer zoom arrived while the layer was laid out
 				}
@@ -920,6 +762,9 @@ export class ReaderDocumentView extends Disposable {
 				continue;
 			}
 			const pageHost = this.pdfPageHosts[i - 1];
+			if (pageHost && isPdfPageSelected(pageHost)) {
+				continue; // a page with selected text stays, so the selection is not lost by scrolling
+			}
 			if (pageHost && (pageHost.dataset.rendered === 'true' || pageHost.dataset.rendering === 'true')) {
 				DOM.clearNode(pageHost);
 				delete pageHost.dataset.rendered;
@@ -1066,16 +911,8 @@ export class ReaderDocumentView extends Disposable {
 	}
 
 	private onPdfContextMenu(e: MouseEvent, page: number): void {
-		let selection = selectionTextIn(this.element);
-		// a right-click with no selection (or a selection outside this view) still opens the Reader menu on
-		// a PDF page: the first text line of the page under the pointer is selected first, so the four
-		// actions always have text to act on (DEMOW-0134 item 3)
-		if (!selection) {
-			const band = pdfBandAtPoint(e.target, e.clientX, e.clientY);
-			if (band) {
-				selection = snapSelectionToBand(band) ? bandTextOf(band) : '';
-			}
-		}
+		// without a selection the menu acts on the text under the pointer (DEMOW-0134 item 3)
+		const selection = this.pdfSelection?.textForMenu(e);
 		if (!selection) {
 			return; // no line under the pointer and no selection: let the browser show its default menu
 		}
@@ -1098,7 +935,7 @@ export class ReaderDocumentView extends Disposable {
 	 *  DEMOW-0138: the pages near the viewport are still drawn during the drag). A plain text selection is
 	 *  NOT a drag: it must not stop the pages from rendering while the user scrolls (DEMOW-0138). */
 	private isDragUnderWay(): boolean {
-		return this.pdfDragUnderWay === true;
+		return !!this.pdfSelection?.isDragging;
 	}
 
 	/** Jumps the PDF view to a 1-based page (called from the notes list, "Go to page"). */
@@ -1123,19 +960,16 @@ export class ReaderDocumentView extends Disposable {
 		if (this.kind === 'pdf' && this.pdfPageHosts.length) {
 			// a PDF: the page the card says it came from, or the first page whose text layer holds the passage
 			let at = wanted > 0 ? wanted - 1 : -1;
-			if (needle) {
-				const found = this.pdfPageHosts.findIndex(host => normalizeForMatch(host.textContent ?? '').includes(needle));
-				if (found >= 0) {
-					at = found;
-				}
+			if (text && !findPdfPassage(this.pdfPageHosts[at], text).length) {
+				const found = this.pdfPageHosts.findIndex(host => findPdfPassage(host, text).length > 0);
+				at = found >= 0 ? found : at;
 			}
 			if (at >= 0) {
 				this.stepPdfPageTo(Math.max(1, Math.min(at + 1, this.pdfDoc?.numPages ?? at + 1)));
 			}
-			// then the exact line inside that page, when the passage is there (a selection can span lines)
-			const line = needle ? findPassageElement(this.pdfPageHosts[at] ?? this.pdfPageHosts[0], needle) : undefined;
-			if (line) {
-				line.scrollIntoView({ block: 'center' });
+			// then the exact lines inside that page, once it is drawn
+			if (text && at >= 0) {
+				void this.showPdfPassage(at, text);
 			}
 			return;
 		}
@@ -1149,6 +983,20 @@ export class ReaderDocumentView extends Disposable {
 			const place = needle ? findPassageElement(this.content, needle) : undefined;
 			(place ?? this.content).scrollIntoView({ block: place ? 'center' : 'start' });
 		}
+	}
+
+	/** Scrolls to a passage of a page and marks it until the next press in the document. */
+	private async showPdfPassage(at: number, text: string): Promise<void> {
+		const token = this.pdfRenderToken;
+		if (this.pdfHost && this.pdfDoc) {
+			await this.renderPdfRange(this.pdfHost, this.pdfDoc, at + 1, at + 1, token);
+		}
+		if (token !== this.pdfRenderToken) {
+			return;
+		}
+		const items = findPdfPassage(this.pdfPageHosts[at], text);
+		items[0]?.scrollIntoView({ block: 'center' });
+		markPdfPassage(this.pdfPageHosts, items);
 	}
 
 	/**
@@ -1208,14 +1056,10 @@ export class ReaderDocumentView extends Disposable {
 		}));
 	}
 
-	/** DEMOW-0159: the 1-based PDF page the event happened on (the page host of the line band under the press);
+	/** DEMOW-0159: the 1-based PDF page the event happened on (the page host under the press);
 	 *  undefined when the press is not on a page of the open PDF. */
 	private pageOfEvent(e: MouseEvent): number | undefined {
-		const band = pdfBandAtPoint(e.target, e.clientX, e.clientY);
-		if (!band) {
-			return undefined;
-		}
-		let node: HTMLElement | null = band;
+		let node = DOM.isHTMLElement(e.target) ? e.target : null;
 		while (node && !node.classList.contains('reader-pdf-page')) {
 			node = node.parentElement;
 		}
@@ -1261,219 +1105,6 @@ function findPassageElement(root: HTMLElement, needle: string): HTMLElement | un
 	return found;
 }
 
-/**
- * The PDF line band an element sits in (DEMOW-0134): the band is the full-width row of the text layer,
- * so a press anywhere on the line - on a word or in the blank beside it - belongs to that band. The walk
- * goes up from the event target to the PDF page host and returns the first `.reader-textlayer-line` it
- * meets, or undefined when the press is not on a line band (the blank above / below the lines).
- */
-function pdfBandAt(target: EventTarget | null): HTMLElement | undefined {
-	let node: Node | null = DOM.isHTMLElement(target) || target instanceof Node ? target as Node : null;
-	while (node) {
-		if (DOM.isHTMLElement(node) && node.classList.contains('reader-textlayer-line')) {
-			return node;
-		}
-		if (DOM.isHTMLElement(node) && node.classList.contains('reader-pdf-page')) {
-			return undefined; // the page host itself: no line band here
-		}
-		node = node.parentNode;
-	}
-	return undefined;
-}
-
-/**
- * The line band a press belongs to (DEMOW-0134): the band the target sits in, or - when the press is in
- * the blank of the page (above, below or between the lines, where the layer box itself is the target) -
- * the band of that page closest to the press. This makes a drag from anywhere on the page pick up a line
- * instead of leaving the selection empty or letting it run over the whole document.
- */
-function pdfBandAtPoint(target: EventTarget | null, x: number, y: number): HTMLElement | undefined {
-	const direct = pdfBandAt(target);
-	if (direct) {
-		return direct;
-	}
-	// the page host of the target, so the bands of THIS page are the only candidates
-	let node: Node | null = DOM.isHTMLElement(target) || target instanceof Node ? target as Node : null;
-	while (node && !(DOM.isHTMLElement(node) && node.classList.contains('reader-pdf-page'))) {
-		node = node.parentNode;
-	}
-	const host = DOM.isHTMLElement(node) ? node : undefined;
-	if (!host) {
-		return undefined;
-	}
-	const layer = [...host.children].find(c => DOM.isHTMLElement(c) && c.classList.contains('reader-pdf-textlayer')) as HTMLElement | undefined;
-	if (!layer) {
-		return undefined;
-	}
-	const bands = [...layer.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-line'));
-	if (bands.length === 0) {
-		return undefined;
-	}
-	// the band whose vertical range holds the press, or the closest one when the press is between bands
-	let best: HTMLElement | undefined;
-	let bestDist = Number.POSITIVE_INFINITY;
-	for (const band of bands) {
-		const rect = band.getBoundingClientRect();
-		const dist = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0;
-		if (dist < bestDist) {
-			bestDist = dist;
-			best = band;
-		}
-	}
-	return best;
-}
-
-/** The PDF page host an element belongs to: a single page (`.reader-pdf-page`) or the pages container the page hosts
- *  sit in (`.reader-pdf-pages`), or undefined when there is none. */
-function pdfHostOf(target: EventTarget | null): HTMLElement | undefined {
-	let node: Node | null = DOM.isHTMLElement(target) || target instanceof Node ? target as Node : null;
-	while (node) {
-		if (DOM.isHTMLElement(node) && (node.classList.contains('reader-pdf-page') || node.classList.contains('reader-pdf-pages'))) {
-			return node;
-		}
-		node = node.parentNode;
-	}
-	return undefined;
-}
-
-/** The text of one line band (its word spans joined, trimmed); empty when the band holds no words. */
-function bandTextOf(band: HTMLElement): string {
-	const text = [...band.children]
-		.filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-item'))
-		.map(c => c.textContent ?? '')
-		.join(' ')
-		.trim();
-	return text;
-}
-
-/**
- * DEMOW-0159 card 8b: the word span (one transparent text run) a point belongs to - the span whose box
- * holds the point, or, when the point is in the blank of a line (between two words, at the end of the
- * line), the closest word of the line band under the point; undefined when the point is not on a line of
- * the page at all. A double click uses it to pick exactly the one word under the pointer.
- */
-function pdfWordAtPoint(target: EventTarget | null, x: number, y: number): HTMLElement | undefined {
-	// DEMOW-0159 card 8b: the word is found by the pointer's own position first, so a drag that moves over a word picks
-	// up that word whatever the browser reports as the event target; the target is only a fallback (a point far from any
-	// word, where the closest word of the band is the one the user means)
-	if (Number.isFinite(x) && Number.isFinite(y)) {
-		const host = pdfHostOf(target);
-		const layers: HTMLElement[] = host
-			? (host.classList.contains('reader-pdf-textlayer')
-				? [host]
-				: [...host.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-pdf-textlayer')))
-			: [];
-		const bands: HTMLElement[] = [];
-		for (const layer of layers) {
-			bands.push(...[...layer.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-line')));
-		}
-		// the line the pointer is on decides first: the band that holds the point vertically (or the closest one when
-		// the point is in the leading between two lines); inside that band the closest word horizontally is the word
-		// under the pointer. So a point in the blank beside a short line stays on its own line and does not jump to the
-		// line above (DEMOW-0159 card 8b, item 2).
-		let line: HTMLElement | undefined;
-		let lineDy = Number.POSITIVE_INFINITY;
-		for (const candidate of bands) {
-			const rect = candidate.getBoundingClientRect();
-			const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0;
-			if (dy > Math.max(rect.height, 8)) {
-				continue; // this band is too far from the point to be the line the pointer is on
-			}
-			if (dy < lineDy) {
-				lineDy = dy;
-				line = candidate;
-			}
-		}
-		if (line) {
-			let bestWord: HTMLElement | undefined;
-			let bestDx = Number.POSITIVE_INFINITY;
-			for (const word of [...line.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-item'))) {
-				const wr = word.getBoundingClientRect();
-				const dx = x < wr.left ? wr.left - x : x > wr.right ? x - wr.right : 0;
-				if (dx < bestDx) {
-					bestDx = dx;
-					bestWord = word;
-				}
-			}
-			if (bestWord) {
-				return bestWord;
-			}
-		}
-	}
-	let node: Node | null = DOM.isHTMLElement(target) || target instanceof Node ? target as Node : null;
-	while (node) {
-		if (DOM.isHTMLElement(node) && node.classList.contains('reader-textlayer-item')) {
-			return node; // the press is on a word itself
-		}
-		if (DOM.isHTMLElement(node) && node.classList.contains('reader-pdf-page')) {
-			break; // the page host itself: the closest word of a line below
-		}
-		node = node.parentNode;
-	}
-	const band = pdfBandAtPoint(target, x, y);
-	if (!band) {
-		return undefined; // not on a line of the page: no word to pick
-	}
-	const words = [...band.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-item'));
-	let best: HTMLElement | undefined;
-	let bestDist = Number.POSITIVE_INFINITY;
-	for (const word of words) {
-		const rect = word.getBoundingClientRect();
-		const dx = x < rect.left ? rect.left - x : x > rect.right ? x - rect.right : 0;
-		const dy = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0;
-		const dist = Math.max(dx, dy); // 0 when the point is inside the word's own box
-		if (dist < bestDist) {
-			bestDist = dist;
-			best = word;
-		}
-	}
-	return best;
-}
-
-/** DEMOW-0159 card 8b: the selection covers the whole word spans from `from` to `to` (both included, the spans of
- *  every line between them as well): a PDF drag ends exactly at the word the pointer stands on. Returns false when
- *  there is no selection to set, so the caller keeps the selection it has. */
-function selectSpanRange(from: HTMLElement, to: HTMLElement): boolean {
-	try {
-		const selection = mainWindow.getSelection();
-		if (!selection) {
-			return false;
-		}
-		selection.removeAllRanges();
-		const range = mainWindow.document.createRange();
-		range.setStartBefore(from);
-		range.setEndAfter(to);
-		selection.addRange(range);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/** Puts the selection on one line band: the whole band is selected, so a right-click on a PDF page with
- *  no selection still has the line's text for the Reader menu (DEMOW-0134 item 3). A word span (a double
- *  click, DEMOW-0159 card 8b) selects that one word. Returns false when there is nothing to select, so
- *  the caller keeps the selection it has. */
-function snapSelectionToBand(band: HTMLElement): boolean {
-	const text = bandTextOf(band);
-	if (!text && !band.classList.contains('reader-textlayer-item')) {
-		return false;
-	}
-	try {
-		const selection = mainWindow.getSelection();
-		if (!selection) {
-			return false;
-		}
-		selection.removeAllRanges();
-		const range = mainWindow.document.createRange();
-		range.selectNodeContents(band);
-		selection.addRange(range);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 /** The selected text inside `root` (window.getSelection), trimmed; empty when nothing is selected. */
 function selectionTextIn(root: HTMLElement): string {
 	try {
@@ -1494,188 +1125,6 @@ function selectionTextIn(root: HTMLElement): string {
 	} catch {
 		return '';
 	}
-}
-
-/**
- * The transparent, aligned text layer of one PDF page (B2). The words are drawn once by the canvas,
- * so the layer only carries the selection: every text item from getTextContent() becomes a
- * transparent, selectable span placed over the canvas with the same viewport transform, and the
- * whole page area is selectable, so a real mouse drag always picks up words. (The pdfjs 3.11.174
- * renderTextLayer is confirmed on pdfjsLib but NOT used: it needs pdfjs CSS resources and throws in
- * this app, which left the layer empty - the manual layout below is the reliable path.)
- */
-let textLayerStyle: HTMLStyleElement | undefined;
-function renderTextLayerSafe(textContent: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string }> }, textLayer: HTMLElement, viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }; convertToViewportPoint?: (x: number, y: number) => number[] }): Promise<void> {
-	// a CSS rule so EVERY span the text layer holds is transparent over the canvas: the words are
-	// drawn once by the canvas, the layer only carries the selection (DEMOW-0125). The style element
-	// is kept as a reference (no getElementById: the lint prefers a direct reference). The same rule
-	// makes the whole document area selectable (B2): a drag anywhere in the document picks up words.
-	if (!textLayerStyle || !textLayerStyle.isConnected) {
-		textLayerStyle = mainWindow.document.createElement('style');
-		textLayerStyle.textContent = '.reader-pdf-textlayer span { color: transparent !important; user-select: text !important; } .reader-doc-content, .reader-pdf-page { user-select: text !important; }';
-		mainWindow.document.head.appendChild(textLayerStyle);
-	}
-	// deterministic manual layout, grouped into LINES (DEMOW-0125): items whose baseline y is within a
-	// small band belong to one line; inside a line the items are sorted by their x position and each one
-	// gets an exact left offset, so the words of one line sit side by side over the canvas line and
-	// never overlap. Every item sits in its OWN full-page-width band (a div, position absolute, top =
-	// the line's top, height = the line's height, left 0 / right 0), so the bands tile the whole page
-	// with no gaps: a press and drag anywhere on the page - on a line or in the leading between lines -
-	// picks up the words of the line it crosses (B2). The words themselves stay transparent: the canvas
-	// draws the page, the layer only carries the selection.
-	const scale = viewport.scale ?? 1;
-	const toPoint = typeof viewport.convertToViewportPoint === 'function'
-		? (x: number, y: number) => viewport.convertToViewportPoint!(x, y)
-		: (x: number, y: number) => [x * scale, viewport.height - y * scale];
-
-	// the layer covers the whole page and is the selectable surface (B2): pointer events land here,
-	// not on the canvas (canvas has pointer-events:none, set in renderPdfRange). The SAME layer element
-	// is reused on every redraw (a re-render updates it instead of replacing it), so a drag that is under
-	// way when a late render finishes does not lose its selection to a replaced node.
-	textLayer.style.position = 'absolute';
-	textLayer.style.inset = '0';
-	textLayer.style.overflow = 'hidden';
-	textLayer.style.opacity = '1';
-	textLayer.style.pointerEvents = 'auto';
-	textLayer.style.lineHeight = '1';
-	textLayer.style.userSelect = 'text';
-	textLayer.style.setProperty('user-select', 'text', 'important');
-	// DO NOT clear the layer while a selection or a drag is under way: clearing it replaces the line
-	// bands and drops the selection (a redraw that lands mid-drag would otherwise collapse the selection
-	// to empty). The bands are reused and their span content updated instead (DEMOW-0125).
-	const hasSelection = (() => {
-		try {
-			const sel = mainWindow.getSelection();
-			return !!sel && !sel.isCollapsed && sel.rangeCount > 0;
-		} catch {
-			return false;
-		}
-	})();
-	// the existing line bands, found by walking the layer's own children (direct references, no selectors)
-	const existingBandList = [...textLayer.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-line'));
-	const reuseBands = hasSelection && existingBandList.length > 0;
-	if (!reuseBands) {
-		// clear the previous layout so a redraw fills the same layer again (no new nodes are created for
-		// the layer itself; the bands inside are rebuilt, which is fine because they are the layer's own)
-		DOM.clearNode(textLayer);
-	}
-
-	// 1. collect the usable items with their viewport position and size. Every item keeps the band it is
-	//    placed in (the zero-based line index), so a check can find the bands by class without guessing
-	//    which line an item belongs to (DEMOW-0134).
-	interface ILayerItem {
-		str: string;
-		x: number;
-		baselineY: number;
-		fontSize: number;
-		/** The item's own width in PDF units (from getTextContent), used to reserve the word's width. */
-		width: number;
-		/** The writing direction of the item (`dir` from getTextContent, e.g. "ltr"): the transparent box keeps it, so the
-		 *  browser does not put spaces between the letters of the word and the box stays as wide as the drawn word. */
-		dir?: string;
-		/** The zero-based index of the line band this item sits in. */
-		lineIndex: number;
-	}
-	const placed: ILayerItem[] = [];
-	for (const item of textContent.items) {
-		if (!item.str || !item.transform) {
-			continue;
-		}
-		// DEMOW-0159 card 8b: a line-break marker pdf.js may report (a bare newline, carriage return or tab) is not a
-		// word the user can pick; it gets no transparent box of its own, so a double click on a line lands on a word and
-		// not on an invisible break span. Word separators (a single space) are kept.
-		if (/^[\n\r\t]+$/.test(item.str)) {
-			continue;
-		}
-		const fontSize = (item.height && item.height > 0 ? item.height : 12) * scale;
-		const [px, py] = toPoint(item.transform[4], item.transform[5]);
-		placed.push({ str: item.str, x: px, baselineY: py, fontSize, width: item.width ?? 0, dir: item.dir, lineIndex: -1 });
-	}
-
-	// 2. group the items into lines: same baseline within half a line height (a text block can split a
-	//    line into several items, e.g. per word or per span)
-	interface ILine {
-		baselineY: number;
-		fontSize: number;
-		items: ILayerItem[];
-	}
-	const lines: ILine[] = [];
-	for (const item of placed) {
-		const line = lines.find(l => Math.abs(l.baselineY - item.baselineY) <= Math.max(2, l.fontSize * 0.5));
-		if (line) {
-			line.items.push(item);
-		} else {
-			lines.push({ baselineY: item.baselineY, fontSize: item.fontSize, items: [item] });
-		}
-	}
-	// every item remembers its line, so a band can be found from an item alone
-	for (let li = 0; li < lines.length; li++) {
-		for (const item of lines[li].items) {
-			item.lineIndex = li;
-		}
-	}
-
-	// 3. lay each line out: the line gets a full-page-width band that tiles the page, and inside the
-	//    band every item is placed in x order at an exact left offset. The offsets grow left to right
-	//    and never overlap: an item's left is at least the previous item's left plus its own width, so
-	//    the words read like the canvas shows them (a word at the same x as the previous one still
-	//    moves right by the previous word's width). When a selection is under way the existing bands are
-	//    REUSED and only their span content is updated, so the nodes a drag started on stay in the DOM.
-	const existingBands = reuseBands ? existingBandList : [];
-	for (let li = 0; li < lines.length; li++) {
-		const line = lines[li];
-		line.items.sort((a, b) => a.x - b.x);
-		const band = (existingBands[li] ?? appendTo(textLayer, DOM.$('div.reader-textlayer-line'))) as HTMLElement;
-		band.style.position = 'absolute';
-		band.style.left = '0';
-		band.style.right = '0';
-		// the band starts at the top of the tallest word of the line and is one line height tall
-		// (font size + a small leading), so it covers the whole line and the blank around it: a press
-		// anywhere on the line lands in this band (DEMOW-0134)
-		const biggestFont = line.items.reduce((max, item) => Math.max(max, item.fontSize), 0);
-		const bandHeight = Math.max(8, biggestFont * 1.35);
-		band.style.top = `${Math.max(0, line.baselineY - biggestFont)}px`;
-		band.style.height = `${bandHeight}px`;
-		band.style.boxSizing = 'border-box';
-		band.style.userSelect = 'text';
-		band.dataset.lineIndex = String(li); // the band of this line, for a check to find it
-		const existingSpans = reuseBands ? [...band.children].filter((c): c is HTMLElement => DOM.isHTMLElement(c) && c.classList.contains('reader-textlayer-item')) : [];
-		let prevRight = 0; // the right edge of the last placed word, so the next word never overlaps it
-		for (let ii = 0; ii < line.items.length; ii++) {
-			const item = line.items[ii];
-			const span = (existingSpans[ii] ?? appendTo(band, DOM.$('span.reader-textlayer-item'))) as HTMLElement;
-			span.textContent = item.str;
-			span.style.position = 'absolute';
-			// exact left at the item's own x, but never left of where the previous word ended
-			const left = Math.max(item.x, prevRight);
-			span.style.left = `${left}px`;
-			span.style.top = '0';
-			span.style.fontSize = `${item.fontSize}px`;
-			span.style.lineHeight = '1';
-			span.style.whiteSpace = 'pre';
-			// the writing direction of the item (pdf.js reports "ltr" for a normal word): the span keeps it, so the browser
-			// lays the letters out the way the page draws them and the transparent box stays as wide as the drawn word
-			if (item.dir) {
-				span.style.direction = item.dir;
-			}
-			span.style.color = 'transparent'; // over the canvas: the page shows, the mouse selects these words
-			span.style.boxSizing = 'border-box';
-			span.style.userSelect = 'text';
-			span.dataset.lineIndex = String(item.lineIndex); // the line this word belongs to
-			// DEMOW-0159 card 8b: the span gets the REAL width of the word in the PDF (the item's own width
-			// from getTextContent, scaled with the page), so the transparent box - and with it the blue
-			// selection - ends exactly where the canvas draws the word ends, at every zoom and at any page
-			// width. Before, a span had no width of its own: it grew with the browser font (not the PDF font)
-			// and drifted further right the further into the line it sat, and a line could run past the page.
-			const wordWidth = item.width && item.width > 0
-				? item.width * scale
-				: item.str.length * item.fontSize * 0.5;
-			span.style.width = `${wordWidth}px`;
-			span.style.overflow = 'hidden'; // the words are transparent: the box is what the selection covers
-			prevRight = left + wordWidth;
-		}
-	}
-	return Promise.resolve();
 }
 
 /** Appends a toolbar button (codicon glyph + title) and returns it. */

@@ -5,6 +5,7 @@
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { FileAccess } from '../../../../../base/common/network.js';
 import { createTrustedTypesPolicy } from '../../../../../base/browser/trustedTypes.js';
+import { IPdfOperators, IPdfTextItem } from '../../common/readerPdfText.js';
 
 /**
  * UI-178 Reader: loads the pdfjs-dist 3.11.174 bundle that ships with the repo (the copy of
@@ -53,20 +54,29 @@ function trustedScriptSrc(url: string): string | { toString(): string } {
 export interface IPdfJsLib {
 	getDocument(parameters: { data: Uint8Array; isEvalSupported?: boolean; worker?: Worker }): { promise: Promise<IPdfDocument> };
 	GlobalWorkerOptions?: { workerSrc?: string | { toString(): string } };
-	/** pdfjs 3.11.174 exports this on the top-level library (confirmed by reading the bundle:
-	 *  `e.renderTextLayer=function renderTextLayer(t)`). It lays a transparent, selectable text layer
-	 *  into `container` and returns a task whose `.promise` settles when the layer is built. The Reader
-	 *  probes for it before use and falls back to its own layout when a bundle does not export it. */
+	/** Lays the transparent, selectable text of a page into `container`, which must carry `--scale-factor` equal to
+	 *  the scale of the viewport. The viewport has to be the page's own (`IPdfPage.getViewport`): an object with only its
+	 *  size and scale leaves the layer without a size. Needs `styles` of the text content as well as `items`. */
 	renderTextLayer?(parameters: {
-		/** The page's text content, as returned by `IPdfPage.getTextContent()`. */
-		textContentSource: { items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string; hasEOL?: boolean }> };
-		/** The container element the layer is built into; it must carry `--scale-factor` equal to viewport.scale. */
+		textContentSource: IPdfTextContent;
 		container: HTMLElement;
-		/** The page viewport used to place the words. The Reader passes one whose `convertToViewportPoint`
-		 *  already returns DISPLAYED pixels, so `scale` is the ratio of the displayed size over the PDF page
-		 *  size (the column width over the PDF page width at the current zoom, DEMOW-0125 / DEMOW-0134). */
-		viewport: { width: number; height: number; scale: number; rawDims?: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }; convertToViewportPoint?: (x: number, y: number) => number[] };
+		viewport: IPdfViewport;
+		/** Filled with one element for each item, in the same order. */
+		textDivs?: HTMLElement[];
 	}): { promise: Promise<void>; cancel?: () => void };
+}
+
+/** The text of one page. */
+export interface IPdfTextContent {
+	readonly items: readonly IPdfTextItem[];
+	readonly styles?: { readonly [fontName: string]: { readonly fontFamily: string } };
+}
+
+/** A page at one scale. */
+export interface IPdfViewport {
+	readonly width: number;
+	readonly height: number;
+	readonly scale: number;
 }
 
 /** One loaded PDF document (the parts of a PDFDocumentProxy the Reader uses). */
@@ -77,9 +87,12 @@ export interface IPdfDocument {
 
 /** One page of a loaded PDF (the parts of a PDFPageProxy the Reader uses). */
 export interface IPdfPage {
-	getViewport(options: { scale: number }): { width: number; height: number; scale: number; rawDims: { pageWidth: number; pageHeight: number; pageX: number; pageY: number }; convertToViewportPoint: (x: number, y: number) => number[] };
+	getViewport(options: { scale: number }): IPdfViewport;
 	render(parameters: { canvasContext: CanvasRenderingContext2D | null; viewport: { width: number; height: number } }): { promise: Promise<void> };
-	getTextContent(): Promise<{ items: ReadonlyArray<{ str?: string; transform?: number[]; height?: number; width?: number; fontName?: string; dir?: string; hasEOL?: boolean }> }>;
+	getTextContent(): Promise<IPdfTextContent>;
+	/** What the page was drawn with, one entry for every way it was drawn. Not part of the public interface of pdf.js:
+	 *  `getOperatorList()` is, but it reads the whole page (its pictures too) a second time. */
+	readonly _intentStates?: ReadonlyMap<string, { readonly operatorList?: IPdfOperators & { readonly lastChunk?: boolean } }>;
 }
 
 /** The globals the UMD bundles put the library and the worker on. */

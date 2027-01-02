@@ -73,6 +73,8 @@ export interface IReaderWebsiteViewOptions {
 	onUrlChange?: (url: string) => void;
 	/** The title of the page changed: the card saves it with its value (the File dropdown names the website by it). */
 	onTitleChange?: (title: string) => void;
+	/** The user pressed a mouse button or a key in the page; the window around it gets no event of that. */
+	onUserInput?: () => void;
 	/** One of the four buttons was pressed with the text selected in the page. */
 	onAction?: (action: ReaderWebsiteAction, text: string) => void;
 	/** True while the card is on screen; a card that is not on screen keeps its page hidden (not re-loaded). */
@@ -419,54 +421,38 @@ export class ReaderWebsiteView extends Disposable {
 		try {
 			const found = await withTimeout(
 				this.playwrightService.invokeFunctionRaw<string>(`reader-${this.viewKey}`, this.viewKey,
-					`async (page, needle) => page.evaluate((needle) => {
-						const norm = s => String(s).toLowerCase().replace(/\\s+/g, ' ');
-						// a normalized index back to the index in the original text of a node (whitespace collapsed)
-						const mapBack = (s, i) => {
-							let j = 0, k = 0, sawSpace = false;
-							while (k < i && j < s.length) {
-								const ch = s[j];
-								if (/\\s/.test(ch)) { if (!sawSpace) { k++; sawSpace = true; } } else { k++; sawSpace = false; }
-								j++;
-							}
-							return j;
-						};
-						const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-						const parts = [];
+					`async (page, passage) => page.evaluate((passage) => {
+						// blanks are left out on both sides: a selection has a line break where two blocks meet, the
+						// page itself may have nothing there, or the line breaks of its source
+						const needle = passage.toLowerCase().replace(/\\s+/g, '');
+						const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT,
+							node => /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(node.parentElement?.tagName ?? '') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+						const places = [];
+						let full = '';
 						let node;
 						while ((node = walker.nextNode())) {
-							const value = norm(node.textContent || '');
-							if (value) { parts.push({ node, value }); }
-						}
-						// the passage may cross node boundaries (a link, a bold run, a line break splits the text);
-						// try both joins of the node texts: with no separator (a word split mid-word) and with a
-						// single space (separate blocks)
-						for (const sep of ['', ' ']) {
-							const starts = [];
-							let full = '';
-							for (const p of parts) { starts.push(full.length); full += p.value + sep; }
-							const at = full.indexOf(needle);
-							if (at < 0) { continue; }
-							let si = 0;
-							for (let i = 0; i < parts.length; i++) { if (starts[i] <= at) { si = i; } }
-							let ei = si;
-							for (let i = 0; i < parts.length; i++) { if (starts[i] <= at + needle.length - 1) { ei = i; } }
-							const sp = parts[si], ep = parts[ei];
-							const so = String(sp.node.textContent || ''), eo = String(ep.node.textContent || '');
-							const range = document.createRange();
-							range.setStart(sp.node, Math.min(mapBack(so, at - starts[si]), so.length));
-							range.setEnd(ep.node, Math.min(mapBack(eo, at + needle.length - 1 - starts[ei]), eo.length));
-							const r = range.getBoundingClientRect();
-							if (r.height <= 0) {
-								(sp.node.parentElement || document.body).scrollIntoView({ block: 'center' });
-							} else if (r.top < 0 || r.bottom > window.innerHeight) {
-								window.scrollBy(0, r.top - (window.innerHeight - Math.min(r.height, window.innerHeight)) / 2);
+							for (let i = 0; i < node.data.length; i++) {
+								const ch = node.data[i].toLowerCase();
+								if (ch.length === 1 && !/\\s/.test(ch)) {
+									full += ch;
+									places.push([node, i]);
+								}
 							}
-							return 'found';
 						}
-						window.scrollTo(0, 0);
-						return 'missing';
-					}, passage)`, text.toLowerCase().slice(0, 120)),
+						const at = full.indexOf(needle);
+						if (at < 0) {
+							window.scrollTo(0, 0);
+							return 'missing';
+						}
+						const range = document.createRange();
+						range.setStart(...places[at]);
+						range.setEnd(places[at + needle.length - 1][0], places[at + needle.length - 1][1] + 1);
+						const box = range.getBoundingClientRect();
+						if (box.height <= 0 || box.top < 0 || box.bottom > window.innerHeight) {
+							places[at][0].parentElement.scrollIntoView({ block: 'center' });
+						}
+						return 'found';
+					}, passage)`, text.slice(0, 120)),
 				READER_PAGE_TEXT_TIMEOUT_MS
 			);
 			if (found === 'missing') {
@@ -567,6 +553,7 @@ export class ReaderWebsiteView extends Disposable {
 			this.options.onUrlChange?.(this.currentUrl);
 			this.scheduleLayout();
 		}));
+		this.pageStore.add(this.browserViewService.onDynamicDidUserInput(id)(() => this.options.onUserInput?.()));
 		this.pageStore.add(this.browserViewService.onDynamicDidChangeTitle(id)(event => {
 			if (event.title && event.title !== this.currentTitle) {
 				this.currentTitle = event.title;

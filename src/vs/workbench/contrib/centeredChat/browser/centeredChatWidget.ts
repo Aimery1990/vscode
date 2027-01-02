@@ -2952,6 +2952,11 @@ export class CenteredChatWidget extends Disposable {
 		line.setAttribute('aria-label', `Settings of this chat: ${text}`);
 	}
 
+	/** Reader card 10: no message is picked for a note any more. */
+	clearReaderPicked(): void {
+		this.readerPick?.clear();
+	}
+
 	/** Reader card 10: the parts of this chat that keep their own height (all but the messages). */
 	public get readerFixedParts(): HTMLElement[] {
 		return [this.element?.firstElementChild as HTMLElement | null | undefined, this.voiceNotice, this.inputArea].filter((e): e is HTMLElement => !!e);

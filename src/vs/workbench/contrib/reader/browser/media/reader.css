@@ -746,29 +746,47 @@
 	display: block;
 }
 
-/* the transparent text layer over the canvas: it only carries the mouse selection (B2). It covers
-	 * the whole page and is the selectable surface, so a press and drag anywhere on the page picks up
-	 * the words; the canvas below only paints (pointer-events:none, set in readerDocumentView.ts). */
+/* every drag inside the document picks up words, whatever the program around it says */
+.reader-doc-content,
+.reader-pdf-page {
+	user-select: text !important;
+}
+
+/* the transparent text over the canvas: it only carries the selection. The same rules as the text layer of
+ * pdf.js' own viewer; pdf.js sets the place, the size and the stretch of every piece of text. */
 .reader-pdf-textlayer {
 	position: absolute;
 	inset: 0;
 	overflow: hidden;
 	line-height: 1;
-	pointer-events: auto;
-	user-select: text;
+	letter-spacing: normal;
+	word-spacing: normal;
+	text-align: initial;
+	font-weight: normal;
+	font-style: normal;
+	cursor: text;
 }
 
-.reader-pdf-textlayer span {
+.reader-pdf-textlayer span,
+.reader-pdf-textlayer br {
 	color: transparent;
 	user-select: text;
-	display: block;
-	box-sizing: border-box;
-	/* pdfjs' renderTextLayer places each span with a percentage left / top (over the page), so the
-	 * span must be absolutely positioned for those offsets to take effect; transparent over the canvas
-	 * (the words are drawn once by the canvas, the layer only carries the selection, DEMOW-0125). */
 	position: absolute;
 	white-space: pre;
-	line-height: 1;
+	cursor: text;
+	transform-origin: 0% 0%;
+	/* the browser paints the selection one blank further where it goes on after the end of a piece of text */
+	overflow: clip;
+}
+
+/* a line break has no place on the page: without this it paints a blue strip at the edge */
+.reader-pdf-textlayer br::selection {
+	background: transparent;
+}
+
+/* the passage a note was made from, after Source */
+.reader-pdf-textlayer .reader-pdf-passage {
+	background: var(--vscode-editor-findMatchHighlightBackground);
 }
 
 .reader-pdf-status {
