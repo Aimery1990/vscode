@@ -121,6 +121,8 @@ export interface ILoneTest {
 	readonly allBack?: boolean;
 	/** AI-104: new files in places of its own that are needed by what is tried next. They stay, and are added to `files`: whoever gives this clears them. */
 	readonly stays?: { readonly files: Set<string>; readonly isPlace: (path: string) => boolean };
+	/** AI-142: called after each run, before anything goes back: these files of the project are still as the run left them. */
+	readonly wrote?: (files: readonly string[]) => Promise<void>;
 }
 
 export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: NonNullable<IJobHost['runCheck']>, test: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
@@ -143,7 +145,7 @@ export async function runTestAlone(host: Pick<IJobHost, 'points'>, runCheck: Non
 	}
 }
 
-async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results, allBack, stays }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
+async function runAlone(points: IJobPoints | undefined, keep: (title: string) => Promise<string | undefined>, runCheck: NonNullable<IJobHost['runCheck']>, { id, command, timeoutSec, note, toldBeside, toldGone, isWork = () => false, results, allBack, stays, wrote }: ILoneTest, token: CancellationToken): Promise<ILoneResult> {
 	const before = await keep(`before the test ${id}`);
 	/** What the last run left in places of its own. */
 	let stayed: readonly string[] = [];
@@ -159,6 +161,9 @@ async function runAlone(points: IJobPoints | undefined, keep: (title: string) =>
 			stayed = stays ? own.filter(p => stays.files.has(p) || isNew(p) && stays.isPlace(p)) : [];
 			stayed.forEach(p => stays!.files.add(p));
 			await points!.putBack(before, own.filter(p => !stayed.includes(p) && (gone.includes(p) || filesOfCommand(command)(p))), true);
+		}
+		if (r.changed.length && !token.isCancellationRequested) {
+			await wrote?.(r.changed);
 		}
 		const beside = (r.beside ?? []).filter(p => !toldBeside.has(p));
 		if (beside.length) {

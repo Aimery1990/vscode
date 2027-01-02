@@ -11,7 +11,7 @@ import { isWindows } from '../../../../../base/common/platform.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILookCall } from '../../common/orchestration/evidence.js';
 import { THEY_WAITED } from '../../common/commandUseText.js';
-import { aloneCommand, areLeft, areWrittenSince, filesRead, inWrongFolder, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
+import { aloneCommand, areLeft, areWrittenSince, doneAgain, filesRead, inWrongFolder, isInPlaces, missesFile, neededBefore, neverEnded, printedFolder, readingParts, temporaryNamed, textsRead, timesCommand, writtenBy } from '../../common/orchestration/lookCalls.js';
 import { checksIn, runsSomething, triesTheWork } from '../../common/orchestration/longChecks.js';
 
 suite('AI-85 what a command of the look reads, and what has to run before it', () => {
@@ -142,6 +142,29 @@ suite('AI-85 what a command of the look reads, and what has to run before it', (
 		const lacks = `Error: ENOENT: no such file or directory, open '/tmp/x/facts.json'`;
 		assert.deepStrictEqual([missesFile(lacks, 'case 1.1: on', own), missesFile(lacks, 'case 1.1: on', calls), missesFile(lacks, lacks, own), missesFile('case 1.1: off', 'case 1.1: on', own)], [true, false, false, false]);
 		assert.deepStrictEqual([neededBefore({ no: 3, what: 'node read.js' }, own).length, neededBefore({ no: 3, what: 'node read.js' }, [...own, callOf(4, 'node later.js')], true).map(c => c.no)], [0, [1, 2]]);
+	});
+
+	test('AI-145: a slow run that a later one does all over again does not run again before it', () => {
+		const start = (log: string, then = `tail -3 ${log}`) => `cd /code/shop && SHOW=1 node /tmp/try.ts > ${log} 2>&1; echo "EXIT=$?" >> ${log}; ${then}`;
+		const fix = (word: string, then = '') => `cd /tmp && python3 - <<'PY'\np='/tmp/try.ts'\ns=open(p).read().replace('a', '${word}')\nopen(p,'w').write(s)\nPY${then}`;
+		const slow = (no: number, what: string): ILookCall => ({ ...callOf(no, what), ms: 240_000 });
+		const calls = [callOf(1, `cat > /tmp/try.ts <<'EOF'\nrun();\nEOF`), slow(2, start('/tmp/one.log')), callOf(3, fix('b')), slow(4, fix('c', `\n${start('/tmp/two.log')}`)), slow(5, start('/tmp/three.log')), callOf(6, fix('d'))];
+		const spared = (call: Pick<ILookCall, 'what' | 'from' | 'fromToo'>, all = calls) => doneAgain(neededBefore({ no: 9, ...call }, all), call).map(c => c.no);
+		// (the one that changes the script as well always runs: what comes after it changes what it has left)
+		assert.deepStrictEqual([neededBefore({ no: 9, what: start('/tmp/last.log') }, calls).map(c => c.no), spared({ what: start('/tmp/last.log') })], [[1, 2, 3, 4, 5, 6], [2, 5]]);
+		assert.deepStrictEqual([
+			// what an earlier one alone has written is read
+			spared({ what: start('/tmp/last.log', 'diff /tmp/one.log /tmp/last.log') }),
+			// it writes the same file anew
+			spared({ what: start('/tmp/one.log', 'cat /tmp/one.log') }),
+			// other words, another folder, another value, or nothing that starts it again
+			spared({ what: start('/tmp/last.log').replace('try.ts', 'try.ts --short') }, calls.slice(0, 3)), spared({ what: start('/tmp/last.log').replace('/code/shop', '/code/old') }, calls.slice(0, 3)),
+			spared({ what: start('/tmp/last.log').replace('SHOW=1', 'SHOW=2') }, calls.slice(0, 3)), spared({ what: 'grep -c run /tmp/try.ts' }, calls.slice(0, 3)),
+			// it wrote what is read now
+			spared({ what: start('/tmp/last.log'), from: calls[1] }), spared({ what: start('/tmp/last.log'), fromToo: [calls[4]] }),
+			// quick ones run as ever
+			spared({ what: start('/tmp/last.log') }, calls.map(c => ({ ...c, ms: 900 })))
+		], [[5], [2, 5], [], [], [], [], [5], [2], []]);
 	});
 
 	test('AI-117: a proof that began in the wrong folder says nothing of the work', () => {
