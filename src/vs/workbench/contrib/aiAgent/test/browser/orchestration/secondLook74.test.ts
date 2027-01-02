@@ -132,4 +132,43 @@ suite('AI-74 what the old commands do not show to be right after the corrections
 		const all = { seenAgain: () => ({ right: [{ n: 1, quote: 'case 2.1: 25:00' }, { n: 2, quote: 'case 1.1: 24:40' }] }) };
 		assert.deepStrictEqual([(await run('moved', all)).b.count('lookAgain'), (await run('first')).b.count('lookAgain'), (await run('moved', { look: () => ({ wrong: [{ case: '2.1', what: 'It is 01:00' }] }) }, { runCheck: undefined })).b.count('lookAgain')], [0, 0, 0]);
 	});
+
+	// AI-147
+	const allRight = (notTried: object[] = [{ case: '3.1', why: 'the page did not open' }]): Partial<IScript> => ({
+		look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40'), right('2.1', 2, 'case 2.1: 25:00')], not_tried: notTried } : act(attempt(INSIDE), attempt(HOURS))
+	});
+	const prints = (rest: (state: string) => string): Partial<IJobHost> => ({ runCheck: async c => ({ exitCode: 0, output: c === REST ? rest(files().get('clock.js')!) : c === HOURS ? 'case 2.1: 25:00' : 'case 1.1: 00:40', ms: 1000, changed: [] }) });
+
+	test('nothing is wrong: what could not be checked is tried once more right away, also what the check said nothing of', async () => {
+		for (const notTried of [undefined, []]) {
+			const { b, r, got } = await run('first', { ...allRight(notTried), lookAgain: (_user, n) => n ? { right: [right('3.1', 1, 'case 3.1: as ever')] } : act(attempt(REST)) }, prints(() => 'case 3.1: as ever'));
+			assert.deepStrictEqual([got, b.count('lookAgain'), b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 pass'], 2, ['end done']]);
+			assert.doesNotMatch(r.finalText, /Not checked/);
+		}
+	});
+
+	test('the second one shows a fault: it goes back to the one who did the work, and the corrected work is tried', async () => {
+		const rest = (state: string) => state === 'moved' ? 'case 3.1: as ever' : 'case 3.1: it is gone';
+		const replies = (is: 'right' | 'wrong') => (_user: string, n: number) => n % 2 === 0 ? act(attempt(REST)) : n === 1 || is === 'wrong' ? { wrong: [{ case: '3.1', what: 'The rest is gone', call: 1, quote: 'case 3.1: it is gone' }] } : { right: [right('3.1', 1, 'case 3.1: as ever')] };
+		const good = await run('moved', { ...allRight(), lookAgain: replies('right') }, prints(rest));
+		assert.match(good.b.readBy('T1'), /The rest is gone/);
+		assert.deepStrictEqual([good.got, good.b.story('end')], [['got T1/S1/C1 pass', 'got T1/S1/C2 pass', 'got T1/S1/C3 pass'], ['end done']]);
+		// (nothing was changed: it is wrong still)
+		const bad = await run('first', { ...allRight(), lookAgain: replies('wrong') }, prints(rest));
+		assert.deepStrictEqual([bad.got[2], bad.b.story('end')], ['got T1/S1/C3 fail', ['end not_done']]);
+	});
+
+	test('it does not show it either: not checked with the first reason, and nobody tries a third time', async () => {
+		const { b, r, got } = await run('first', allRight());
+		assert.deepStrictEqual([got[2], b.store.events.filter(e => e.e === 'asks' && /^try again/.test(e.what)).length], ['got T1/S1/C3 not_run', 1]);
+		assert.match(r.finalText, /Not checked:[^]*the page did not open/);
+	});
+
+	test('something is wrong and nothing was changed for it: what could not be checked is tried once more all the same', async () => {
+		const { got, b } = await run('first', {
+			look: (_user, n) => n ? { right: [right('1.1', 1, 'case 1.1: 00:40')], wrong: [{ case: '2.1', what: 'It is 01:00', call: 2, quote: 'case 2.1: 01:00' }], not_tried: [{ case: '3.1', why: 'the page did not open' }] } : act(attempt(INSIDE), attempt(HOURS)),
+			lookAgain: (_user, n) => n ? { right: [right('3.1', 1, 'case 3.1: as ever')] } : act(attempt(REST))
+		});
+		assert.deepStrictEqual([got, b.count('lookAgain')], [['got T1/S1/C1 pass', 'got T1/S1/C2 fail', 'got T1/S1/C3 pass'], 2]);
+	});
 });

@@ -841,11 +841,11 @@ class OneAi {
 		}
 		this.looked = true;
 		await this.keepItsFiles();
-		const look = await this.lookOnce(text, token);
-		if (!look) {
+		const first = await this.lookOnce(text, token);
+		if (!first) {
 			return undefined;
 		}
-		this.look = look;
+		const look = this.look = first.findings.length ? first : await this.withUnchecked(first, text, token);
 		this.noteLook(look, token.isCancellationRequested);
 		if (token.isCancellationRequested) {
 			return undefined;
@@ -860,6 +860,30 @@ class OneAi {
 		this.beginCorrections();
 		this.worksOn(look.findings.map(f => look.list.caseOf(f.id)!.point.n));
 		return message;
+	}
+
+	/** What the look says neither of: right or wrong. By its number, and why. */
+	private unchecked({ list, verdict, findings, older }: ILook): Map<string, string> {
+		return new Map(list.ids().filter(id => !this.isOut.has(id) && !older.has(id) && !verdict.right.has(id) && !findings.some(f => f.id === id)).map(id => [id, verdict.notTried.find(x => x.id === id)?.why || SAYS_NOTHING]));
+	}
+
+	/**
+	 * AI-147: nothing is wrong, so there are no corrections after which the cases nobody could check are tried once more (AI-132):
+	 * that happens right away. (Seen in a real run: of 17 cases the first look could not check, 15 were shown by the second one.)
+	 * What is wrong goes back to the one who did the work. The others are tried after his corrections, then on the work as it is.
+	 */
+	private async withUnchecked(look: ILook, text: string, token: CancellationToken): Promise<ILook> {
+		const second = await this.lookOnceMore([...this.unchecked(look)].map(([id, says]) => ({ id, says, isUnchecked: true })), text, token);
+		const now = [...second ?? []];
+		const findings = now.flatMap(([id, { is, why = '', evidence }]): IFinding[] => is === 'wrong' ? [{ id, what: why, seen: evidence?.quote ?? '' }] : []);
+		if (findings.length) {
+			return { ...look, findings };
+		}
+		const shown = new Map(now.flatMap(([id, { is, evidence }]) => is === 'right' && evidence ? [[id, evidence] as const] : []));
+		return {
+			...look, evidence: new Map([...look.evidence, ...shown]), thought: look.thought.filter(f => !shown.has(f.id)),
+			verdict: { ...look.verdict, right: new Map([...look.verdict.right, ...[...shown].map(([id, e]) => [id, e.quote] as const)]), notTried: look.verdict.notTried.filter(x => !shown.has(x.id)) }
+		};
 	}
 
 	/** AI-83: before anybody tries the work, once: what its own last results show not to be as asked goes back to it. The look is told of it too. */
@@ -919,7 +943,7 @@ class OneAi {
 		/** Something was written into the list in this turn. */
 		let wrote = false;
 		const tools = [...host.readTools, ...lookTools({ commands, told: !!unsaid, shell: host.shell, programs: host.programs })].filter(t => !open || t.name !== LIST_POINTS_TOOL);
-		const what = open ? 'try again what is not shown to be right after the corrections' : 'try the finished work';
+		const what = open ? open.every(o => o.isUnchecked) ? 'try again what could not be checked' : 'try again what is not shown to be right after the corrections' : 'try the finished work';
 		const [who, turns] = open ? [SECOND, SECOND_LOOK_TURNS] : [LOOK, LOOK_TURNS];
 		const place: IJobPlace = { role: 'verifier', task: TASK, step: STEP, attempt: this.attempt.n };
 		const screen = host.worker(who, 'verifier');
@@ -2130,7 +2154,8 @@ class OneAi {
 	}
 
 	/** After the corrections: what showed each case runs once more. What that does not show to be right is looked at again (AI-74). */
-	private async lookAgain({ list, verdict, findings, evidence, thought, calls, text: before, changing }: ILook, token: CancellationToken): Promise<void> {
+	private async lookAgain(look: ILook, token: CancellationToken): Promise<void> {
+		const { list, verdict, findings, evidence, thought, calls, text: before, changing } = look;
 		const { text } = this;
 		const isChanged = this.changedNow.size > 0 || this.changing > changing;
 		/** `output`: what its command prints now; `shown`: that, as it is kept with the case. */
@@ -2171,12 +2196,12 @@ class OneAi {
 		}
 		this.checks([]);
 		// AI-132: what the first look could not check is tried once more with them, each once, and what that does not show either stays as it was
-		const unchecked = new Map(verdict.notTried.filter(x => !this.isOut.has(x.id) && !verdict.right.has(x.id) && !findings.some(f => f.id === x.id)).map(x => [x.id, x.why]));
-		const second = isChanged ? await this.lookOnceMore([
+		const unchecked = this.unchecked(look);
+		// (when nothing was changed, what was wrong is wrong still: only what nobody could check)
+		const second = await this.lookOnceMore([...isChanged ? [
 			...tried.filter(t => t.is !== 'right').map(({ finding: { id, what, seen, proof, evidence }, output, shown, why }) => ({ id, was: what || seen, command: proof ?? evidence?.call.what, prints: output ?? shown, says: why })),
-			...[...again].filter(([, now]) => now.is !== 'right').map(([id, now]) => ({ id, command: evidence.get(id)!.call.what, prints: now.evidence?.call.text, says: now.why })),
-			...[...unchecked].map(([id, why]) => ({ id, says: why, isUnchecked: true }))
-		], text, token) : undefined;
+			...[...again].filter(([, now]) => now.is !== 'right').map(([id, now]) => ({ id, command: evidence.get(id)!.call.what, prints: now.evidence?.call.text, says: now.why }))
+		] : [], ...[...unchecked].map(([id, says]) => ({ id, says, isUnchecked: true }))], text, token);
 		for (const t of tried.filter(t => t.is !== 'right')) {
 			const now = second?.get(t.finding.id);
 			if (now) {
@@ -2263,7 +2288,7 @@ class OneAi {
 				const isNew = unchecked.has(id);
 				found += now.is === 'wrong' && isNew ? 1 : 0;
 				broken += now.is === 'wrong' && !isNew ? 1 : 0;
-				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `${isNew ? 'The first check could not try this' : 'The first check passed this'}. After the corrections: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
+				this.got(id, now.is === 'right' ? 'pass' : now.is === 'wrong' ? 'fail' : 'not_run', now.is === 'wrong' ? `${isNew ? 'The first check could not try this' : 'The first check passed this'}. ${isChanged ? 'After the corrections' : 'The second one'}: ${now.why}` : now.why, now.evidence && evidenceText(now.evidence));
 			} else if (wrong.length) {
 				this.got(id, 'fail', what(wrong), shown(wrong));
 			} else if (open.length) {
