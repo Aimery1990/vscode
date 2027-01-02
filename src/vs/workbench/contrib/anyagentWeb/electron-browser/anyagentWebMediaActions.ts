@@ -85,12 +85,12 @@ export class AnyAgentWebMedia {
 		}
 		if (r.variant === 'sound' && f.kind === 'video') {
 			const copy = await this.sound(f);
-			return this.piece(copy.uri, copy.size, r.offset, { name: soundCopyName(f.name), mime: 'audio/mp4', version: f.version }).catch(err => {
+			return this.piece(copy.uri, copy.size, r, { name: soundCopyName(f.name), mime: 'audio/mp4', version: f.version }).catch(err => {
 				this.sounds.delete(f.version); // the copy may be gone from the disk: the next try makes it again
 				throw err;
 			});
 		}
-		return this.piece(f.uri, f.size, r.offset, { name: f.name, mime: f.mime, version: f.version });
+		return this.piece(f.uri, f.size, r, { name: f.name, mime: f.mime, version: f.version });
 	}
 
 	private async card(r: WebMediaRequest): Promise<WebCard> {
@@ -266,11 +266,11 @@ export class AnyAgentWebMedia {
 		return file;
 	}
 
-	private async piece(uri: URI, size: number, offset: number, of: { readonly name: string; readonly mime: string; readonly version: string }): Promise<unknown> {
+	private async piece(uri: URI, size: number, { offset, length }: { readonly offset: number; readonly length?: number }, of: { readonly name: string; readonly mime: string; readonly version: string }): Promise<unknown> {
 		if (offset >= size) {
 			throw new Error(`"${of.name}" has only ${size} bytes.`);
 		}
-		const bytes = (await this.fileService.readFile(uri, { position: offset, length: Math.min(WEB_MEDIA_PIECE_BYTES, size - offset) })).value;
+		const bytes = (await this.fileService.readFile(uri, { position: offset, length: Math.min(length ?? WEB_MEDIA_PIECE_BYTES, WEB_MEDIA_PIECE_BYTES, size - offset) })).value;
 		if (!bytes.byteLength) {
 			throw new Error('The file of this card changed on the computer. Refresh the page.');
 		}

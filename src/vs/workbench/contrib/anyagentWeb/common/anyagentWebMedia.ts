@@ -40,7 +40,7 @@ interface IMediaOf {
 export type WebMediaRequest =
 	/** what the card plays; with `sound` also the size of the sound-only copy (made when it is not there yet) */
 	| IMediaOf & { readonly action: 'info'; readonly sound: boolean }
-	| IMediaOf & { readonly action: 'piece'; readonly variant: WebMediaVariant; readonly offset: number; readonly version?: string }
+	| IMediaOf & { readonly action: 'piece'; readonly variant: WebMediaVariant; readonly offset: number; /** at most so many bytes */ readonly length?: number; readonly version?: string }
 	/** dictation answers given on the phone, to be kept in the ticket */
 	| IMediaOf & { readonly action: 'dictation'; readonly answers: Readonly<Record<string, IDictationAnswer>> };
 
@@ -76,7 +76,11 @@ export function parseWebMediaRequest(method: string, p: Json): { ok: true; reque
 	if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
 		return { ok: false, error: 'offset must be a whole number from 0.' };
 	}
-	return { ok: true, request: { ...of, action: 'piece', variant, offset, ...(text('version') ? { version: text('version') } : {}) } };
+	const length = p.length;
+	if (length !== undefined && (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1)) {
+		return { ok: false, error: 'length must be a whole number from 1.' };
+	}
+	return { ok: true, request: { ...of, action: 'piece', variant, offset, ...(length ? { length } : {}), ...(text('version') ? { version: text('version') } : {}) } };
 }
 
 /** The answers as the phone sent them, or undefined. An answer from a clock that is ahead counts as given now. */
