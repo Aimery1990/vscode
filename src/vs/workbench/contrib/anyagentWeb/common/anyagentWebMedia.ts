@@ -26,8 +26,10 @@ export const WEB_MEDIA_PIECE_BYTES = 2 * 1024 * 1024;
 /** The largest file the web plays or downloads (a phone's browser does not keep larger ones reliably). */
 export const WEB_MEDIA_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
-/** `full`: the card's file; `sound`: only the sound of its video. */
-export type WebMediaVariant = 'full' | 'sound';
+/** `full`: the card's file; `sound`: only the sound of its video; `reading-<id>`: a reading of a Reader card (CI-335). */
+export type WebMediaVariant = 'full' | 'sound' | `reading-${string}`;
+
+const isVariant = (v: unknown): v is WebMediaVariant => v === 'full' || v === 'sound' || (typeof v === 'string' && /^reading-[0-9a-f]{20}$/.test(v));
 
 interface IMediaOf {
 	readonly workspaceId: string;
@@ -67,8 +69,8 @@ export function parseWebMediaRequest(method: string, p: Json): { ok: true; reque
 		return answers ? { ok: true, request: { ...of, action: 'dictation', answers } } : { ok: false, error: 'answers cannot be read.' };
 	}
 	const variant = p.variant === undefined ? 'full' : p.variant;
-	if (variant !== 'full' && variant !== 'sound') {
-		return { ok: false, error: 'variant must be "full" or "sound".' };
+	if (!isVariant(variant)) {
+		return { ok: false, error: 'variant must be "full", "sound" or a reading.' };
 	}
 	const offset = p.offset === undefined ? 0 : p.offset;
 	if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) {
@@ -95,9 +97,9 @@ export function readDictationAnswers(raw: unknown, now: number): Record<string, 
 	return out;
 }
 
-/** The player card or Audio / TTS card with this id (or label). */
+/** The player, Audio / TTS or Reader card with this id (or label). */
 export function findMediaField(fields: readonly unknown[] | undefined, cardId: string): Json | undefined {
-	const list = (fields ?? []).filter((f): f is Json => isRecord(f) && [MEDIA_PLAYER_TYPE, TTS_TYPE].includes(String(f.type || '').toLowerCase()));
+	const list = (fields ?? []).filter((f): f is Json => isRecord(f) && [MEDIA_PLAYER_TYPE, TTS_TYPE, 'reader'].includes(String(f.type || '').toLowerCase()));
 	const want = cardId.trim().toLowerCase();
 	return list.find(f => String(f.id || '').toLowerCase() === want) ?? list.find(f => String(f.label || '').toLowerCase() === want);
 }

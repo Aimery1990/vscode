@@ -30,7 +30,9 @@ import { checkWebAudioPath, looksLikeAudio, parseTemplateSound, webAudioFileRefu
 import { checkWebMediaPath, findMediaField, isTtsCard, looksLikeMedia, mediaOfCard, mediaValueOf, readTtsDictation, soundCopyName, subtitlesForWeb, ttsDictationFile, ttsOfCard, ttsSubtitlesForWeb, WEB_MEDIA_PIECE_BYTES, webMediaFileError, WebMediaRequest, WebMediaSubtitles, webMediaVersion, webSubtitlesFile } from '../common/anyagentWebMedia.js';
 import { ANYAGENT_WEB_RUN_BY_NAME } from '../common/anyagentWebRequests.js';
 import { scheduleValueKey, setTicketMdCustomValue } from '../common/anyagentWebSchedule.js';
+import { isReaderCard } from '../common/anyagentWebReader.js';
 import { AnyAgentWebActions } from './anyagentWebActions.js';
+import { IWebFile, readerFile, readerInfo } from './anyagentWebReader.js';
 import { takeSoundOut } from './mediaSoundCopy.js';
 
 /** Sound-only copies are kept on this computer for later downloads; the oldest go first. */
@@ -42,7 +44,7 @@ const CARD_KEPT_MS = 10_000;
 /** `media.info` waits this long for the sentences of an Audio / TTS card (seconds only for a very long sound). */
 const SENTENCES_WAIT_MS = 12_000;
 
-interface IMediaFile { readonly uri: URI; readonly name: string; readonly kind: 'audio' | 'video'; readonly mime: string; readonly size: number; readonly version: string; readonly rate: number; readonly label: string; readonly subtitles: () => Promise<WebMediaSubtitles> }
+interface IMediaFile extends IWebFile { readonly kind: 'audio' | 'video'; readonly rate: number; readonly label: string; readonly subtitles: () => Promise<WebMediaSubtitles> }
 interface WebCard { readonly t: Awaited<ReturnType<AnyAgentWebActions['find']>>; readonly field: Record<string, unknown>; readonly ticketMd: URI; readonly content: string; readonly key: string; readonly stored: string | undefined }
 interface ISoundCopy { readonly uri: URI; readonly size: number }
 
@@ -55,7 +57,7 @@ export class AnyAgentWebMedia {
 	private readonly sentences = new Map<string, Promise<ISubtitleSegment[]>>();
 	/** file, size and time → the name of its content */
 	private readonly contents = new Map<string, string>();
-	private readonly kept = new Map<string, { readonly at: number; readonly file: Promise<IMediaFile> }>();
+	private readonly kept = new Map<string, { readonly at: number; readonly file: Promise<IWebFile> }>();
 
 	constructor(
 		private readonly actions: AnyAgentWebActions,
@@ -67,7 +69,11 @@ export class AnyAgentWebMedia {
 
 	async handle(r: WebMediaRequest): Promise<unknown> {
 		if (r.action === 'info') {
-			const f = await this.file(r);
+			const c = await this.card(r);
+			if (isReaderCard(c.field)) {
+				return readerInfo(this.fileService, { ...c, folder: c.t.folder });
+			}
+			const f = await this.file(c);
 			return { label: f.label, name: f.name, kind: f.kind, mime: f.mime, size: f.size, version: f.version, rate: f.rate, ...(r.sound ? f.kind === 'video' ? { sound: await this.soundInfo(f) } : {} : { subtitles: await f.subtitles() }) };
 		}
 		if (r.action === 'dictation') {
@@ -95,7 +101,7 @@ export class AnyAgentWebMedia {
 		}
 		const field = findMediaField(ticket.schema?.fields as unknown[] | undefined, r.cardId);
 		if (!field) {
-			throw new Error(`Ticket ${t.ticketId} does not have this player card any more. Refresh the page.`);
+			throw new Error(`Ticket ${t.ticketId} does not have this card any more. Refresh the page.`);
 		}
 		const ticketMd = joinPath(t.folder, '.agents', 'ticket.md');
 		const content = await readTicketFileResolved(this.fileService, ticketMd, { form: 'exact' });
@@ -107,6 +113,9 @@ export class AnyAgentWebMedia {
 	/** Answers given on the phone: of the same sentence the newer one counts. Nothing else of the card changes. */
 	private async saveDictation(r: Extract<WebMediaRequest, { action: 'dictation' }>): Promise<unknown> {
 		const c = await this.card(r);
+		if (isReaderCard(c.field)) {
+			throw new Error('A Reader card has no dictation.');
+		}
 		if (c.t.node?.removed || c.t.node?.category === 'Removed') {
 			throw new Error('This ticket is removed, so the dictation is not saved in it.');
 		}
@@ -128,8 +137,7 @@ export class AnyAgentWebMedia {
 	}
 
 	/** The file the card points to now. */
-	private async file(r: WebMediaRequest): Promise<IMediaFile> {
-		const c = await this.card(r);
+	private async file(c: WebCard): Promise<IMediaFile> {
 		if (isTtsCard(c.field)) {
 			return this.ttsFile(c);
 		}
@@ -240,8 +248,8 @@ export class AnyAgentWebMedia {
 		return segments;
 	}
 
-	private keptFile(r: WebMediaRequest): Promise<IMediaFile> {
-		const key = [r.workspaceId, r.ticketId, r.cardId].join('\n');
+	private keptFile(r: Extract<WebMediaRequest, { action: 'piece' }>): Promise<IWebFile> {
+		const key = [r.workspaceId, r.ticketId, r.cardId, r.variant].join('\n');
 		const now = Date.now();
 		const known = this.kept.get(key);
 		if (known && now - known.at < CARD_KEPT_MS) {
@@ -252,7 +260,7 @@ export class AnyAgentWebMedia {
 				this.kept.delete(k);
 			}
 		}
-		const file = this.file(r);
+		const file = this.card(r).then(c => isReaderCard(c.field) ? readerFile(this.fileService, { ...c, folder: c.t.folder }, r.variant) : this.file(c));
 		this.kept.set(key, { at: now, file });
 		file.catch(() => this.kept.delete(key));
 		return file;
@@ -271,7 +279,7 @@ export class AnyAgentWebMedia {
 
 	// ---- the sound of a video ----
 
-	private async soundInfo(f: IMediaFile): Promise<{ state: 'ready'; size: number } | { state: 'making' } | { state: 'none'; error: string }> {
+	private async soundInfo(f: IWebFile): Promise<{ state: 'ready'; size: number } | { state: 'making' } | { state: 'none'; error: string }> {
 		try {
 			const copy = await Promise.race([this.sound(f), new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), SOUND_WAIT_MS))]);
 			return copy ? { state: 'ready', size: copy.size } : { state: 'making' };
@@ -280,7 +288,7 @@ export class AnyAgentWebMedia {
 		}
 	}
 
-	private sound(f: IMediaFile): Promise<ISoundCopy> {
+	private sound(f: IWebFile): Promise<ISoundCopy> {
 		let job = this.sounds.get(f.version);
 		if (!job) {
 			job = this.makeSound(f);
@@ -293,7 +301,7 @@ export class AnyAgentWebMedia {
 		return job;
 	}
 
-	private async makeSound(f: IMediaFile): Promise<ISoundCopy> {
+	private async makeSound(f: IWebFile): Promise<ISoundCopy> {
 		const uri = joinPath(this.copies, `${f.version}.m4a`);
 		try {
 			const there = await this.fileService.stat(uri);
