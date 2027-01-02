@@ -139,6 +139,7 @@ export class TestNativeHostService implements INativeHostService {
 	async canPromptTouchID(): Promise<boolean> { return false; }
 	async promptTouchID(): Promise<boolean> { return false; }
 	async printHtmlToPdf(): Promise<VSBuffer> { return VSBuffer.alloc(0); }
+	async takeScreenshot(): Promise<VSBuffer | 'notAllowed' | undefined> { return undefined; }
 	async writeElevated(source: URI, target: URI): Promise<void> { }
 	async isRunningUnderARM64Translation(): Promise<boolean> { return false; }
 	async getOSProperties(): Promise<IOSProperties> { return Object.create(null); }

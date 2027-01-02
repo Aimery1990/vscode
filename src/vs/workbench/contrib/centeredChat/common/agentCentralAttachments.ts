@@ -64,6 +64,25 @@ export function pastedFileName(originalName: string, mimeType: string | undefine
 	return `Pasted image ${index}.${ext}`;
 }
 
+/** CI-358: the name of a screenshot, like the Mac's own ones but sortable: "Screenshot 2027-01-02 at 02.40.12.png". */
+export function screenshotFileName(at: Date): string {
+	const two = (n: number) => String(n).padStart(2, '0');
+	return `Screenshot ${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} at ${two(at.getHours())}.${two(at.getMinutes())}.${two(at.getSeconds())}.png`;
+}
+
+/** CI-358: the file name offered for a picture: its own name, with the ending of what it is (a kept copy can be a JPEG). */
+export function imageSaveName(name: string, mimeType: string): string {
+	const plain = name.replace(/[\/:]/g, '-').trim() || 'Picture';
+	if (imageMimeType(plain, undefined) === mimeType) {
+		return plain;
+	}
+	const ending = Object.entries(IMAGE_EXTENSIONS).find(([, type]) => type === mimeType)?.[0];
+	if (!ending) {
+		return plain;
+	}
+	return `${imageMimeType(plain, undefined) ? plain.slice(0, plain.lastIndexOf('.')) : plain}.${ending}`;
+}
+
 /** The type and base64 data of a `data:` URL, or undefined when it is not a base64 data URL. */
 export function splitDataUrl(dataUrl: string): { mimeType: string; base64: string } | undefined {
 	const m = /^data:([^;,]*)(?:;[^,]*)*;base64,(.*)$/s.exec(dataUrl || '');

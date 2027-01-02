@@ -5,7 +5,7 @@
 
 import * as fs from 'fs';
 import { exec } from 'child_process';
-import { app, BrowserWindow, clipboard, contentTracing, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, powerSaveBlocker, SaveDialogOptions, SaveDialogReturnValue, screen, session, shell, systemPreferences, webContents } from 'electron';
+import { app, BrowserWindow, clipboard, contentTracing, desktopCapturer, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, powerSaveBlocker, SaveDialogOptions, SaveDialogReturnValue, screen, session, shell, systemPreferences, webContents } from 'electron';
 import { arch, cpus, freemem, loadavg, platform, release, tmpdir, totalmem, type } from 'os';
 import { promisify } from 'util';
 import { memoize } from '../../../base/common/decorators.js';
@@ -46,6 +46,7 @@ import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryW
 import { CancellationError } from '../../../base/common/errors.js';
 import { zip } from '../../../base/node/zip.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { captureToFile, ScreenshotTaker } from '../node/screenshot.js';
 import { IProxyAuthService } from './auth.js';
 import { AuthInfo, Credentials, IRequestService } from '../../request/common/request.js';
 import { randomPath } from '../../../base/common/extpath.js';
@@ -831,6 +832,17 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 			win.destroy();
 			await fs.promises.rm(file, { force: true }).catch(() => undefined);
 		}
+	}
+
+	private readonly screenshots = new ScreenshotTaker({
+		allowed: () => systemPreferences.getMediaAccessStatus('screen') === 'granted',
+		ask: () => desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } }),
+		capture: captureToFile
+	});
+
+	/** CI-358 (AnyAgent): takes no command, path or option from the window. */
+	async takeScreenshot(windowId: number | undefined): Promise<VSBuffer | 'notAllowed' | undefined> {
+		return isMacintosh ? this.screenshots.take() : undefined;
 	}
 
 	async writeElevated(windowId: number | undefined, source: URI, target: URI, options?: { unlock?: boolean }): Promise<void> {

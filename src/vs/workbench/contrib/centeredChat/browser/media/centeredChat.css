@@ -2479,7 +2479,7 @@ Streaming & Markdown Output Styles
 .centered-chat-image-viewer-img {
 	display: block;
 	max-width: calc(100vw - 64px);
-	max-height: calc(100vh - 96px);
+	max-height: calc(100vh - 124px);
 	object-fit: contain;
 	border-radius: 4px;
 	background: var(--vscode-editor-background);
@@ -2502,6 +2502,25 @@ Streaming & Markdown Output Styles
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.centered-chat-image-viewer-status {
+	height: 20px;
+	line-height: 20px;
+	max-width: calc(100vw - 64px);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	cursor: default;
+	color: #e6e6e6;
+	font-size: 12px;
+}
+
+.centered-chat-image-viewer-status:not(:empty) {
+	padding: 0 8px;
+	box-sizing: border-box;
+	border-radius: 4px;
+	background: rgba(0, 0, 0, 0.8);
 }
 
 .centered-chat-image-viewer-close {
@@ -3007,15 +3026,20 @@ Streaming & Markdown Output Styles
 
 /* the box's own toolbar: attach left, mic and Send right (the key, model and Thinking are in the row below) */
 .agent-central-docked .centered-chat-popup-toolbar {
-	grid-template-columns: auto 1fr auto;
-	grid-template-areas: "attach . right";
+	grid-template-columns: auto auto 1fr auto;
+	grid-template-areas: "attach shot . right";
 }
 
 @container agent-central-side (min-width: 460px) {
 	.agent-central-docked .centered-chat-popup-toolbar {
-		grid-template-columns: auto 1fr auto;
-		grid-template-areas: "attach . right";
+		grid-template-columns: auto auto 1fr auto;
+		grid-template-areas: "attach shot . right";
 	}
+}
+
+/* CI-358 */
+.agent-central-docked .centered-chat-popup-screenshot-btn {
+	grid-area: shot;
 }
 
 /* the side bar's older toolbar grid named the model / Thinking places: not in this row */

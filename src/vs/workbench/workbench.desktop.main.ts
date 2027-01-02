@@ -222,6 +222,7 @@ import './contrib/aiAgent/electron-browser/projectMap.contribution.js';
 import './contrib/customModules/electron-browser/quizPdf.contribution.js';
 import './contrib/customModules/electron-browser/databases.contribution.js';
 import './contrib/skills/electron-browser/skills.contribution.js';
+import './contrib/centeredChat/electron-browser/screenshot.contribution.js';
 
 //#endregion
 

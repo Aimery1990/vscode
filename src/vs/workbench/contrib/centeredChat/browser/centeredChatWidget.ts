@@ -155,7 +155,12 @@ import { IPathService } from '../../../services/path/common/pathService.js';
 import { ChatMemoryChoice, IChatMemorySettings, IPendingChatMemory, isPlainFolderName, memorySavedNote, newChatMemoryFolderName, parsePendingChatMemory, settingsFromPending } from '../common/agentMemoryLocation.js';
 import { instructionFilesBlock, readInstructionFiles } from '../../aiAgent/common/instructionFiles.js';
 import { AgentMemoryPanel } from './agentMemoryPanel.js';
-import { attachmentsPromptBlock, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
+import { toAction } from '../../../../base/common/actions.js';
+import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { screenshotEntry, SCREENSHOT_NOT_ALLOWED_TEXT } from './screenshotEntry.js';
+import { ChatImageSaver, copyImage, IChatImageData } from './chatImageActions.js';
+import { attachmentsPromptBlock, screenshotFileName, dragHasFiles, DROP_TO_ATTACH_TEXT, IAttachmentForPrompt, imageMimeType, isTextAttachment, MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_MAX_SIDE, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_ONLY_TEXT } from '../common/agentCentralAttachments.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { IWebPermissionState, IWebAccessPanel } from '../common/agentCentralWebPermission.js';
 import { webAnsweredRequests } from '../common/webAnsweredRequests.js';
@@ -3296,6 +3301,15 @@ export class CenteredChatWidget extends Disposable {
 		this.attachButton = attachBtn;
 		this.viewDisposables.add(addDisposableListener(attachBtn, 'click', () => fileInput.click()));
 
+		// CI-358: a screenshot of any area of the screen becomes an attachment of this input (Mac only)
+		if (screenshotEntry()) {
+			const shotBtn = append(toolbarLeft, $('.centered-chat-popup-attach-btn.centered-chat-popup-screenshot-btn', { role: 'button', 'aria-label': 'Take a screenshot' }));
+			append(shotBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.deviceCamera)));
+			shotBtn.title = 'Take a screenshot';
+			this.viewDisposables.add(addDisposableListener(shotBtn, 'mousedown', e => e.preventDefault()));
+			this.viewDisposables.add(addDisposableListener(shotBtn, 'click', () => this.takeScreenshot()));
+		}
+
 		// UI-201: the key list is part of the model picker now (one picker: every key with its models); the select stays
 		// hidden for the code that keeps it in step
 		this.providerSelect = append(toolbarLeft, $('select.centered-chat-provider-select')) as HTMLSelectElement;
@@ -5565,6 +5579,22 @@ export class CenteredChatWidget extends Disposable {
 		}));
 	}
 
+	/** CI-358: the user picks an area of the screen; the picture is attached like a picked file. Cancelled: nothing. */
+	private async takeScreenshot(): Promise<void> {
+		const entry = screenshotEntry();
+		try {
+			const shot = await entry?.take();
+			if (shot === 'notAllowed') {
+				this.notificationService.prompt(Severity.Warning, SCREENSHOT_NOT_ALLOWED_TEXT, [{ label: 'Open System Settings', run: () => entry?.openSettings() }]);
+			} else if (shot) {
+				this.addFilesAsAttachments([new File([shot.buffer as Uint8Array<ArrayBuffer>], screenshotFileName(new Date()), { type: 'image/png' })], 'picker');
+				this.inputField?.focus();
+			}
+		} catch (err) {
+			this.notificationService.error(`The screenshot could not be taken. Original error: ${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
 	private handleFileSelection(e: Event): void {
 		const target = e.target as HTMLInputElement;
 		if (!target.files || target.files.length === 0) { return; }
@@ -5733,7 +5763,7 @@ export class CenteredChatWidget extends Disposable {
 				const thumb = append(tag, $('img.centered-chat-attachment-thumb')) as HTMLImageElement;
 				thumb.src = attach.url;
 				thumb.alt = '';
-				this.makeImageEnlargeable(thumb, attach.name, this.attachmentDisposables);
+				this.makeImageEnlargeable(thumb, attach.name, this.attachmentDisposables, () => this.attachmentImage(attach));
 			} else {
 				append(tag, $(`span.codicon.codicon-${attachmentIcon(attach)}`));
 			}
@@ -6457,7 +6487,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 					const thumb = append(userMsg, $('img.centered-chat-msg-attachment-thumb')) as HTMLImageElement;
 					thumb.src = att.url;
 					thumb.alt = att.name;
-					this.makeImageEnlargeable(thumb, att.name, this.messageDisposables);
+					this.makeImageEnlargeable(thumb, att.name, this.messageDisposables, () => this.attachmentImage(att));
 				}
 			});
 		}
@@ -9359,7 +9389,13 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 			}
 			const thumb = append(userMsg, $('img.centered-chat-msg-attachment-thumb.centered-chat-msg-saved-image')) as HTMLImageElement;
 			thumb.alt = record.name;
-			this.makeImageEnlargeable(thumb, record.name, this.messageDisposables);
+			this.makeImageEnlargeable(thumb, record.name, this.messageDisposables, async () => {
+				const data = await readChatImage(this.fileService, this.chatImagesRoot, sessionId, record);
+				if (!data) {
+					throw new Error(chatImageMissingText(record.name));
+				}
+				return { data, mimeType: record.mimeType || 'image/png' };
+			});
 			this.chatImageUrl(sessionId, record).then(url => {
 				if (url) {
 					thumb.src = url;
@@ -9399,8 +9435,27 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		}
 	}
 
+	/** CI-358: the original picture of an attachment. */
+	private async attachmentImage(att: IAttachment): Promise<IChatImageData> {
+		await att.reading;
+		const data = splitDataUrl(att.content);
+		if (!data) {
+			throw new Error(`${att.name} could not be read.`);
+		}
+		return { data: decodeBase64(data.base64), mimeType: att.mimeType || data.mimeType };
+	}
+
+	/** CI-358: "Save as..." and "Copy image" of a picture; `tell` shows how it went. */
+	private imageActions(name: string, read: () => Promise<IChatImageData>, win: Window & typeof globalThis, tell: (text: string, failed: boolean) => void) {
+		const run = (work: () => Promise<string | undefined>) => work().then(text => { if (text) { tell(text, false); } }, err => tell(err instanceof Error ? err.message : String(err), true));
+		return [
+			{ id: 'saveAs', label: 'Save as...', run: () => run(async () => { const file = await this.instantiationService.createInstance(ChatImageSaver).save(name, read); return file && `Saved as ${file.fsPath}`; }) },
+			{ id: 'copyImage', label: 'Copy image', run: () => run(async () => { await copyImage(win, read); return 'Image copied'; }) }
+		];
+	}
+
 	/** UI-163: a thumbnail of an image the user attached: a click (or Enter / Space) shows it large over the window. */
-	private makeImageEnlargeable(thumb: HTMLImageElement, name: string, store: DisposableStore): void {
+	private makeImageEnlargeable(thumb: HTMLImageElement, name: string, store: DisposableStore, read: () => Promise<IChatImageData>): void {
 		thumb.classList.add('centered-chat-enlargeable-image');
 		thumb.tabIndex = 0;
 		thumb.setAttribute('role', 'button');
@@ -9409,13 +9464,23 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		store.add(addDisposableListener(thumb, 'click', e => {
 			e.preventDefault();
 			e.stopPropagation();
-			this.openImageViewer(thumb.src, name, thumb);
+			this.openImageViewer(thumb.src, name, thumb, read);
+		}));
+		// CI-358: the same actions as in the large view
+		store.add(addDisposableListener(thumb, 'contextmenu', e => {
+			e.preventDefault();
+			e.stopPropagation();
+			const tell = (text: string, failed: boolean) => failed ? this.notificationService.error(text) : this.showInlineNotice(text);
+			this.instantiationService.invokeFunction(a => a.get(IContextMenuService)).showContextMenu({
+				getAnchor: () => new StandardMouseEvent(getWindow(thumb), e),
+				getActions: () => this.imageActions(name, read, getWindow(thumb), tell).map(a => toAction(a))
+			});
 		}));
 		store.add(addDisposableListener(thumb, 'keydown', (e: KeyboardEvent) => {
 			if (e.key === 'Enter' || e.key === ' ') {
 				e.preventDefault();
 				e.stopPropagation();
-				this.openImageViewer(thumb.src, name, thumb);
+				this.openImageViewer(thumb.src, name, thumb, read);
 			}
 		}));
 	}
@@ -9424,7 +9489,7 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 	 * UI-163: shows an image over the whole window: scaled down to fit the window, at its own size when it is smaller.
 	 * Esc, a click beside the image or the Close button closes it; the focus goes back to the thumbnail.
 	 */
-	private openImageViewer(src: string, name: string, returnFocus?: HTMLElement): void {
+	private openImageViewer(src: string, name: string, returnFocus: HTMLElement | undefined, read: () => Promise<IChatImageData>): void {
 		this.imageViewer?.close();
 		const win = getWindow(returnFocus ?? this.messagesContainer ?? mainWindow.document.body);
 		const doc = win.document;
@@ -9441,14 +9506,28 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 		img.alt = name;
 		const bar = append(frame, $('.centered-chat-image-viewer-bar'));
 		append(bar, $('span.centered-chat-image-viewer-name')).textContent = name;
+		const listeners = new DisposableStore();
+		// CI-358: how saving or copying went (the line is always there, so the picture never moves)
+		const status = append(frame, $('.centered-chat-image-viewer-status', { role: 'status' }));
+		const buttons = this.imageActions(name, read, win, text => { status.textContent = text; status.title = text; }).map(action => {
+			const button = append(bar, $('button.centered-chat-image-viewer-close')) as HTMLButtonElement;
+			button.type = 'button';
+			button.textContent = action.label;
+			listeners.add(addDisposableListener(button, 'click', e => {
+				e.stopPropagation();
+				status.textContent = '';
+				void action.run();
+			}));
+			return button;
+		});
 		const closeBtn = append(bar, $('button.centered-chat-image-viewer-close')) as HTMLButtonElement;
+		buttons.push(closeBtn);
 		closeBtn.type = 'button';
 		closeBtn.title = 'Close (Esc)';
 		closeBtn.setAttribute('aria-label', 'Close the enlarged image');
 		append(closeBtn, $('span' + ThemeIcon.asCSSSelector(Codicon.close)));
 		append(closeBtn, $('span')).textContent = 'Close';
 
-		const listeners = new DisposableStore();
 		const close = () => {
 			if (this.imageViewer?.element !== overlay) {
 				return;
@@ -9477,9 +9556,10 @@ CRITICAL WORKSPACE & HIERARCHICAL ENTITY MATCHING RULES:
 				e.stopPropagation();
 				close();
 			} else if (e.key === 'Tab') {
-				// the focus stays in the viewer (its only control is Close)
+				// the focus stays in the viewer
 				e.preventDefault();
-				closeBtn.focus();
+				const at = buttons.indexOf(doc.activeElement as HTMLButtonElement);
+				buttons[at < 0 ? buttons.length - 1 : (at + (e.shiftKey ? buttons.length - 1 : 1)) % buttons.length].focus();
 			}
 		}, true));
 		this.imageViewer = { element: overlay, close };

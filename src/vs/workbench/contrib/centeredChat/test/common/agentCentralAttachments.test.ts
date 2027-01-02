@@ -4,7 +4,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { ATTACHMENT_TEXT_MAX, attachmentsPromptBlock, dragHasFiles, imageMimeType, isTextAttachment, pastedFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_NOT_SENT_TEXT } from '../../common/agentCentralAttachments.js';
+import { ATTACHMENT_TEXT_MAX, attachmentsPromptBlock, dragHasFiles, imageMimeType, isTextAttachment, imageSaveName, pastedFileName, screenshotFileName, sentAttachmentsShown, splitDataUrl, VOICE_NOTE_NOT_SENT_TEXT } from '../../common/agentCentralAttachments.js';
 
 suite('UI-145 Agent Central attachments (paste / drop)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -66,5 +66,16 @@ suite('UI-191 voice notes in a sent message', () => {
 		assert.deepStrictEqual(sentAttachmentsShown([voice, file, voice]), { listed: [file], voiceNoteNotSent: VOICE_NOTE_NOT_SENT_TEXT });
 		assert.deepStrictEqual(sentAttachmentsShown([]), { listed: [] });
 		assert.strictEqual(VOICE_NOTE_NOT_SENT_TEXT, 'Voice note not transcribed \u2014 only your typed text was sent to the AI.');
+	});
+
+	test('CI-358: the name of a screenshot and the name offered when a picture is saved', () => {
+		assert.strictEqual(screenshotFileName(new Date(2027, 0, 2, 2, 40, 12)), 'Screenshot 2027-01-02 at 02.40.12.png');
+		assert.deepStrictEqual([
+			imageSaveName('Screenshot 2027-01-02 at 02.40.12.png', 'image/png'),
+			imageSaveName('photo.JPEG', 'image/jpeg'),
+			imageSaveName('big.png', 'image/jpeg'),
+			imageSaveName('a/b', 'image/png'),
+			imageSaveName('', 'image/unknown')
+		], ['Screenshot 2027-01-02 at 02.40.12.png', 'photo.JPEG', 'big.jpg', 'a-b.png', 'Picture']);
 	});
 });

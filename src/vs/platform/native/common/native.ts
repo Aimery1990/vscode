@@ -303,6 +303,11 @@ export interface ICommonNativeHostService {
 	 * file: and data: loads) and returns the PDF bytes.
 	 */
 	printHtmlToPdf(html: string, options?: { pageSize?: 'A4' | 'Letter' }): Promise<VSBuffer>;
+	/**
+	 * CI-358 (AnyAgent): the user picks an area or a window of the screen with the Mac's own screenshot tool. Gives the
+	 * PNG, undefined when it was cancelled (or one is open already), 'notAllowed' without the macOS permission.
+	 */
+	takeScreenshot(): Promise<VSBuffer | 'notAllowed' | undefined>;
 	writeElevated(source: URI, target: URI, options?: { unlock?: boolean }): Promise<void>;
 	isRunningUnderARM64Translation(): Promise<boolean>;
 
