@@ -1356,6 +1356,17 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 			assert.deepStrictEqual([b.count('older'), r.stopReason, /9\.80/.test(cases[0].out?.why ?? '')], [0, 'done', true]);
 		});
 
+		test('the one who tried it calls it right and only the comparison does not: it is worked out anew as well', async () => {
+			const saysRight = (_user: string, n: number) => n ? { wrong: [], right: [{ case: '1.1', call: 1, quote: 'case 1.1: costs 9.80' }, { case: '1.2', call: 1, quote: 'case 1.2: sign EUR' }] } : act(attempt(`${PRINTS} case 1.1: costs 9.80 / case 1.2: sign EUR`));
+			// (whoever compares goes by the words of the case)
+			const compare = (user: string) => ({ other: user.includes(PRICE) ? [{ case: '1.1', why: 'It costs 9.80, not 8.90' }] : [] });
+			const slip = await run({ look: saysRight, compare, recount: () => other(), choose: () => B });
+			assert.deepStrictEqual([slip.r.finalText, slip.r.stopReason, slip.b.count('T1'), slip.cases.map(c => c.what), slip.got.filter(g => / pass$/.test(g)).length],
+				['It has a price now.', 'done', 2, [PRICE, 'The price has a sign', 'The parcel of 1 kg costs 9.80'], 2]);
+			const stands = await run({ look: saysRight, compare, recount: () => ({ cases: [{ case: '1.1', is: 'holds' }] }) });
+			assert.deepStrictEqual([stands.cases.map(c => c.out), stands.b.count('choose'), stands.b.count('T1') > 2], [[undefined, undefined], 0, true]);
+		});
+
 		test('the work gives neither: it goes back with the new result', async () => {
 			const { b } = await run({ recount: () => other(), choose: () => B, compare: (_user, n) => n ? { other: [{ case: '1.3', why: 'It costs 9.70' }] } : { other: [] } }, 'costs 9.70');
 			assert.match(b.sent.join('\n'), /It costs 9\.70\. It must be: The parcel of 1 kg costs 9\.80/);

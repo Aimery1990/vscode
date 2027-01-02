@@ -1327,16 +1327,17 @@ class OneAi {
 			const unsure = [...verdict.right.keys()].filter(id => !compared.get(id)?.isLast || compared.get(id)!.doubt);
 			return { list, verdict: notSeen(verdict, new Map(unsure.map(id => [id, STOPPED]))), findings: findings.filter(f => f.evidence), evidence, thought, calls, text, older: new Map(), changing: this.changing };
 		}
+		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
+		let other = doubts.flatMap((d): IFinding[] => d.other === undefined || !verdict!.right.has(d.id) ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true, evidence: evidence.get(d.id) }]);
 		if (commands && !open) {
-			// (first of all: a slip of the list is no problem from before the work either)
-			const now = await this.recount(findings, list, verdict, token);
-			[findings, verdict] = [now.findings, now.verdict];
+			// (first of all: a slip of the list is no problem from before the work either. Mostly the one who tried the work calls it
+			// right, and only whoever compares it with the list sees another result)
+			const now = await this.recount([...findings, ...other], list, verdict, token);
+			[findings, other, verdict] = [now.findings.filter(f => !f.isDoubt), now.findings.filter(f => f.isDoubt), now.verdict];
 			now.evidence.forEach((e, id) => evidence.set(id, e));
 		}
 		const older = commands && !open ? await this.wasOlder(findings, list, calls, token) : new Map<string, IOtherProblem>();
 		findings = findings.filter(f => !older.has(f.id));
-		// something else came out, and it calls that right all the same: the one who did the work judges by the words of the request
-		const other = doubts.flatMap((d): IFinding[] => d.other === undefined || !verdict!.right.has(d.id) ? [] : [{ id: d.id, what: d.other, seen: verdict!.right.get(d.id) ?? '', isDoubt: true, evidence: evidence.get(d.id) }]);
 		const unseen = new Map(doubts.filter(d => d.other === undefined).map(({ id }) => [id, list.caseOf(id)!.case.asBefore ? NO_OLD : NOT_SEEN]));
 		return { list, verdict: notSeen(verdict, unseen), findings: [...findings, ...other], evidence, thought, calls, text, older, changing: this.changing };
 	}
@@ -1554,11 +1555,11 @@ class OneAi {
 		}, token);
 		const isRight = (id: string) => said.has(id) && !said.get(id)!.doubt;
 		const right = [...own.keys()].filter(isRight);
-		right.forEach(id => evidence.set(id, own.get(id)!));
+		own.forEach((e, id) => evidence.set(id, e));
 		return {
 			// (it is wrong by the new words too: then it goes back with them)
 			findings: renamed.filter(f => !right.includes(f.id)).map(f => own.has(f.id) ? { ...f, what: `${said.get(f.id)?.doubt?.other ?? 'Something else came out'}. It must be: ${list.caseOf(f.id)!.case.text}`, proof: undefined } : f),
-			verdict: { ...verdict, right: new Map([...verdict.right, ...right.map(id => [id, own.get(id)!.quote] as const)]), wrong: verdict.wrong.map(w => ({ ...w, id: ids.get(w.id) ?? w.id })).filter(w => !right.includes(w.id)) },
+			verdict: { ...verdict, right: new Map([...[...verdict.right].map(([id, by]) => [ids.get(id) ?? id, by] as const), ...right.map(id => [id, own.get(id)!.quote] as const)]), wrong: verdict.wrong.map(w => ({ ...w, id: ids.get(w.id) ?? w.id })).filter(w => !right.includes(w.id)) },
 			evidence
 		};
 	}
