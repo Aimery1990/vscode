@@ -2,10 +2,11 @@
  *  Copyright (c) 2026 Urbay Inc. All rights reserved.
  *--------------------------------------------------------------------------------------------*/
 
+import { commandTokens, isLikelySecretPath } from '../codingTools.js';
 import { classifyCommand } from '../commandKind.js';
 import { THEY_WAITED } from '../commandUseText.js';
 import { readRunCommand } from '../sameFailure.js';
-import { buildsProgram, isTemporary } from './builtProgram.js';
+import { buildsProgram, isTemporary, isTemporaryFolder } from './builtProgram.js';
 import type { ILookCall } from './evidence.js';
 import { runsSomething } from './longChecks.js';
 
@@ -74,6 +75,43 @@ export const copyCommand = (folder: string, files: readonly { readonly path: str
 	const to = `${folder}/${as}`;
 	return `[ -f ${quoted(path)} ] && [ "$(wc -c < ${quoted(path)})" -le ${MOST_BYTES} ] && mkdir -p ${quoted(to.slice(0, to.lastIndexOf('/')))} && cp -f ${quoted(path)} ${quoted(to)} && echo ${i}`;
 }).join('; ');
+
+/** AI-143: what a program says when it breaks, and nothing that only may be a problem. */
+const PROGRAM_ERROR = String.raw`(^|[^[:alnum:]_])(ReferenceError|TypeError|SyntaxError|RangeError|NameError|AttributeError)([^[:alnum:]_]|$)|is not (defined|a function)|Uncaught |[Uu]nhandled ?([Pp]romise )?[Rr]ejection|Traceback \(most recent call last\)`;
+const MOST_LOG_KB = 20_000;
+const MOST_ERRORS = 5;
+/**
+ * AI-143: looks for errors of a program in the logs a run has written since it has `begun`: beside the files it wrote, and where its
+ * command names a temporary place. Undefined: there is no such place. (Seen in a real card: the check called a click right,
+ * and the program had said each time in the log beside its results that it broke. Nobody read that log.)
+ */
+export function logErrorsCommand(command: string, wrote: readonly string[], begun: Date): string | undefined {
+	// ("find" compares whole seconds: what was written in the second the run began is newer than the one before)
+	const from = new Date(begun.getTime() - 1000);
+	const beside = wrote.map(f => f.slice(0, f.lastIndexOf('/'))).filter(f => f.startsWith('/'));
+	const named = commandTokens(command).filter(t => t.startsWith('/') && isTemporary(t));
+	const places = [...new Set([...beside, ...named].filter(p => !isTemporaryFolder(p) && !isLikelySecretPath(p) && !/[*?$\\]/.test(p)))].slice(0, MOST_FILES);
+	const two = (n: number) => String(n).padStart(2, '0');
+	const since = `${from.getFullYear()}-${two(from.getMonth() + 1)}-${two(from.getDate())} ${two(from.getHours())}:${two(from.getMinutes())}:${two(from.getSeconds())}`;
+	return places.length ? `find ${places.map(quoted).join(' ')} -maxdepth 2 -type f -name '*.log' -size -${MOST_LOG_KB}k -newermt ${quoted(since)} -exec grep -HnE -m 200 ${quoted(PROGRAM_ERROR)} {} + 2>/dev/null | cut -c1-600 | head -400` : undefined;
+}
+
+/** AI-143: what that has printed: each error once, with how often it is there. */
+export function readLogErrors(output: string): readonly { readonly path: string; readonly line: string; readonly times: number }[] {
+	const found = new Map<string, { readonly path: string; readonly line: string; readonly at: Set<string> }>();
+	for (const [, path, no, said] of output.matchAll(/^(\/.*?\.log):(\d+):(.*)$/gm)) {
+		if (isLikelySecretPath(path)) {
+			continue;
+		}
+		const line = said.trim();
+		// (the same error with another time or number is the same error)
+		const key = `${path}\n${line.replace(/\d+/g, '#')}`;
+		const one = found.get(key) ?? { path, line, at: new Set<string>() };
+		one.at.add(no);
+		found.set(key, one);
+	}
+	return [...found.values()].slice(0, MOST_ERRORS).map(({ path, line, at }) => ({ path, line, times: at.size }));
+}
 
 /** Whether all of them lie where nothing is put back: what a run has written is still there. */
 export const areLeft = (files: readonly IReadFile[]) => files.length > 0 && files.every(({ folders, path }) => isTemporary(path) || !/^[~/]/.test(path) && folders.some(f => isTemporary(`${f}/`)));

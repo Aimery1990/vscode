@@ -10,6 +10,7 @@ import { runOneAi } from '../../../browser/orchestration/oneAi.js';
 import { LOOK_AT_IMAGE_TOOL, READ_FILE_TOOL, RUN_COMMAND_TOOL } from '../../../common/codingTools.js';
 import { leftOutOfLook } from '../../../common/orchestration/evidence.js';
 import { JobEvent } from '../../../common/orchestration/jobModel.js';
+import { logErrorsCommand, readLogErrors } from '../../../common/orchestration/lookCalls.js';
 import { LIST_POINTS_TOOL, TRY_COMMAND_TOOL } from '../../../common/orchestration/oneAiText.js';
 import { EARLIER_TOOL_RESULT_NOTE, shrinkToFit } from '../../../common/toolResultFit.js';
 import { act, EngineBench, IScript, read, say, tool, write } from './engineBench.js';
@@ -280,6 +281,44 @@ suite('AI-85 only what the check saw itself counts', () => {
 		assert.match(old.r.finalText, /Not checked:\n- The player plays by itself\n/);
 	});
 
+	test('AI-143: errors of a program in a log the run wrote stand below its output, and decide nothing', async () => {
+		const run = async (log: string) => {
+			const asked: string[] = [];
+			const { b } = bench({
+				work: [act(write('/w/player.js', 'on'), write('help.md', 'Press stop.')), say('It plays now.')],
+				look: (_user, n) => n === 0 ? act(read('help.md'), attempt(CHECK))
+					: { right: [{ case: '1.1', call: 2, quote: 'plays: true' }, { case: '2.1', call: 2, quote: 'stops: true' }, { case: '2.2', call: 1, quote: 'Press stop.' }, { ...REST, call: 2 }] }
+			}, {
+				folders: () => ['/w'],
+				runCheck: async command => {
+					if (command.startsWith('find ')) {
+						asked.push(command);
+						return { exitCode: 0, output: log, ms: 1, changed: [] };
+					}
+					return { exitCode: 0, output: 'plays: true\nstops: true', ms: 1, changed: command === CHECK ? ['/w/results/facts.json'] : [] };
+				}
+			});
+			const { finalText } = await b.run(runOneAi);
+			return { finalText, asked, told: b.readBy('look', 1) };
+		};
+		const broke = await run('/w/results/console.log:7:10:41:03 WARN not shown: passage is not defined\n/w/results/console.log:9:10:41:08 WARN not shown: passage is not defined');
+		assert.match(broke.asked[0], /^find '\/w\/results' -maxdepth 2 -type f -name '\*\.log' .* -newermt '\d{4}-\d\d-\d\d \d\d:\d\d:\d\d' /);
+		assert.ok(broke.told.includes('There are errors of a program in the logs this run wrote:\n/w/results/console.log: 10:41:03 WARN not shown: passage is not defined (2 times)'), broke.told);
+		const whole = await run('');
+		assert.doesNotMatch(whole.told, /errors of a program/);
+		assert.deepStrictEqual([broke.finalText, whole.finalText], ['It plays now.', 'It plays now.']);
+	});
+
+	test('AI-143: it looks beside what the run wrote and where its command names a temporary place, never where secrets are', () => {
+		const places = (command: string, wrote: readonly string[] = []) => /^find (.*?) -maxdepth/.exec(logErrorsCommand(command, wrote, new Date()) ?? '')?.[1];
+		assert.deepStrictEqual([
+			places('node a.mjs'), places('OUT=/tmp/r1 node a.mjs > /tmp/r1.log 2>&1'), places('ls /tmp'), places('node a.mjs', ['/w/out/facts.json', '/w/out/b.png']),
+			places('node a.mjs', ['/w/.ssh/known']), places(`rm '/tmp/a*'`)
+		], [undefined, `'/tmp/r1' '/tmp/r1.log'`, undefined, `'/w/out'`, undefined, undefined]);
+		assert.match(logErrorsCommand('x', ['/w/a'], new Date(2027, 0, 2, 7, 0, 0, 300))!, / -newermt '2027-01-02 06:59:59' /);
+		assert.deepStrictEqual(readLogErrors('/w/.env.log:1:TypeError: x\n/w/a.log:3:TypeError: b\nnothing'), [{ path: '/w/a.log', line: 'TypeError: b', times: 1 }]);
+	});
+
 	test('AI-142: told to stop because of its steps and then asked for more, it reads how many it has', async () => {
 		const asked = async (turns: number) => {
 			const { b } = bench({ look: (_user, n) => n < turns ? act(read('help.md')) : { right: [] } });
@@ -449,8 +488,8 @@ suite('AI-85 only what the check saw itself counts', () => {
 				seenAgain: () => ({ right: [{ n: 1, quote: 'plays: true' }] })
 			}, {
 				runCheck: async command => {
-					if (command.startsWith('[')) {
-						// (what AnyAgent itself looks at: whether a folder is there)
+					if (/^(?:\[|find) /.test(command)) {
+						// (what AnyAgent itself looks at: whether a folder is there, and the logs of a run)
 						return { exitCode: 0, output: '', ms: 1, changed: [] };
 					}
 					if (!b.onOldFiles) {

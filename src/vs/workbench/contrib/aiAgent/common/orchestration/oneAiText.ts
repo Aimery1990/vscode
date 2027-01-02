@@ -992,6 +992,8 @@ export const leftRequest = (things: readonly ILeftFault[], known: readonly IKnow
 
 /** AI-142: what a run of the check wrote goes back, and a copy of it stays. `kept`: where it was, and where the copy is. */
 export const copiesText = (kept: readonly { readonly path: string; readonly copy: string }[]) => `What this run wrote is kept here until the check is over. Read it there, and never at its place in the project, where the file from before this run is now:\n${kept.map(k => `${k.path} -> ${k.copy}`).join('\n')}`;
+/** AI-143: it only says what is there. Whether it has to do with the work, the look decides. */
+export const logErrorsText = (errors: readonly { readonly path: string; readonly line: string; readonly times: number }[]) => `There are errors of a program in the logs this run wrote:\n${errors.map(e => `${e.path}: ${oneLine(e.line, 300)}${e.times > 1 ? ` (${e.times} times)` : ''}`).join('\n')}`;
 /** AI-142: it was told to stop because of its limit, and then it is asked for more. (Seen in 4 of 6 real runs: no command ran after that, though there were steps for it.) */
 export const mayRunAgain = (steps: number) => `You were told to stop investigating. For these cases that does not hold: you have ${steps} more steps now, so run what is still needed to show them.`;
 
