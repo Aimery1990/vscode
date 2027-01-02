@@ -570,6 +570,17 @@ try {
  *  blank to the right of its last word, the middle of one of its words and the left end of the line; `picks` holds the
  *  line and the word the app's own rule picks at each of these points. */
 const measureBlankPlan = () => page.evaluate(() => {
+	// the page is drawn again after a size or column change: the plan waits (in the page, so no round trip of the check
+	// can slip a draw in) until the canvas of page 1 has the width of its host and holds again, so the points are the
+	// points of the page that stands there and not of a page that is still being drawn
+	const cardNow = [...document.querySelectorAll('.reader-primitive-card')].find(c => c.querySelector('.reader-pdf-page'));
+	const hostNow = cardNow?.querySelector('.reader-pdf-page');
+	const canvasNow = hostNow?.querySelector('canvas.reader-pdf-canvas');
+	if (hostNow && canvasNow) {
+		const width = Math.round(hostNow.getBoundingClientRect().width);
+		const drawn = Math.round(canvasNow.getBoundingClientRect().width);
+		if (drawn > 0 && Math.abs(drawn - width) > 2) { return null; } // still being drawn: no plan now
+	}
 	const cards = [...document.querySelectorAll('.reader-primitive-card')];
 	const card = cards.find(c => c.querySelector('.reader-pdf-page')) ?? cards.find(c => (c.querySelector('.section-title')?.textContent ?? '').includes('Reader'));
 	const page1 = card?.querySelector('.reader-pdf-page[data-page="1"]');
@@ -635,7 +646,11 @@ const measureBlankPlan = () => page.evaluate(() => {
 			// (canvas, text layer and host of the same width), so the points are the points of the page that stands there
 			await waitStablePdfWidth();
 			await sleep(400);
-			const plan = await measureBlankPlan();
+			let plan = null;
+			for (let i = 0; i < 6 && !plan; i++) { // a page that is still being drawn gives no plan: wait and take it again
+				plan = await measureBlankPlan();
+				if (!plan) { await sleep(700); }
+			}
 			if (!plan) { return null; }
 			// the word point must be on the line it is planned for (a point that is not on that line would press on
 			// another line); a point that is not on the line is put at the middle of it and the facts say so
