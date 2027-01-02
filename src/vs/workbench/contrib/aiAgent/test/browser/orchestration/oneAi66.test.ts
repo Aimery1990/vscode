@@ -1300,6 +1300,84 @@ suite('AI-66 one AI does the whole job, another one looks at it once', () => {
 		assert.deepStrictEqual([r.stopReason, b.story('end'), b.count('look')], ['error', ['end error'], 0]);
 	});
 
+	suite('AI-125: a slip in the list', () => {
+		const PRICE = 'The parcel of 1 kg costs 8.90';
+		const list = { tools: [{ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'The price is by the table: 8.90, and 0.90 more for each further half kilo', cases: [PRICE, 'The price has a sign'] }] } }] };
+		const ASKED = 'The price is by the table: 8.90, and 0.90 more for each further half kilo. It has a sign.';
+		const other = (more = {}) => ({ cases: [{ case: '1.1', is: 'other', words: '8.90, and 0.90 more for each further half kilo', steps: '8.90 + 0.90 = 9.80', text: 'The parcel of 1 kg costs 9.80', ...more }] });
+		// (by the letters the case of the list is A here)
+		const B = { cases: [{ case: '1.1', steps: '8.90 + 0.90 = 9.80', is: 'B' }] };
+		const run = async (o: Partial<IScript>, prints = 'costs 9.80') => {
+			const b = bench({ 'a.txt': 'blue' }, {
+				list: (_user, n) => n ? say('') : list, bare: true,
+				look: (_user, n) => n ? { wrong: [{ case: '1.1', what: 'It costs something else than 8.90', call: 1, quote: `case 1.1: ${prints}` }], right: [{ case: '1.2', call: 1, quote: 'case 1.2: sign EUR' }] } : act(attempt(`${PRINTS} case 1.1: ${prints} / case 1.2: sign EUR`)),
+				work: { T1: [act(write('a.txt', 'red')), say('It has a price now.'), say('It stays.')] }, ...o
+			}, { request: ASKED, userMessage: ASKED });
+			const r = await b.run(runOneAi);
+			const cases = b.store.job.tasks[0].steps[0].cases;
+			return { b, r, cases, got: b.story('got') };
+		};
+
+		test('two who do not know what the work gives come to another result: the case is put right, and nothing goes back to work', async () => {
+			const { b, r, cases, got } = await run({ recount: () => other(), choose: () => B });
+			assert.deepStrictEqual([r.finalText, r.stopReason, b.count('T1')], ['It has a price now.', 'done', 2]);
+			assert.deepStrictEqual(cases.map(c => [c.what, c.out?.why]), [
+				[PRICE, 'The list had a slip here. By the words "8.90, and 0.90 more for each further half kilo": 8.90 + 0.90 = 9.80. The case says now: The parcel of 1 kg costs 9.80'], ['The price has a sign', undefined], ['The parcel of 1 kg costs 9.80', undefined]
+			]);
+			assert.strictEqual(got.filter(g => / pass$/.test(g)).length, 2);
+			assert.ok(b.store.job.requirements[0].doneWhen.includes('The parcel of 1 kg costs 9.80'));
+			// (neither of them reads what came out)
+			for (const who of ['recount', 'choose'] as const) {
+				assert.doesNotMatch(b.readBy(who), /case 1\.1: costs|something else than/);
+			}
+		});
+
+		test('only the first one comes to it: the list stands, and it goes back to work', async () => {
+			const { b, cases } = await run({ recount: () => other(), choose: () => ({ cases: [{ case: '1.1', is: 'none' }] }) });
+			assert.deepStrictEqual([cases.map(c => c.out), b.count('T1') > 2], [[undefined, undefined], true]);
+		});
+
+		test('no correction: it is another example, or it asks for less', async () => {
+			for (const more of [{ text: 'The letter of 5 g is sent to Rome' }, { text: 'The parcel costs' }, { steps: '' }]) {
+				const { b, cases } = await run({ recount: () => other(more), choose: () => B });
+				assert.deepStrictEqual([cases.map(c => c.out), b.count('choose')], [[undefined, undefined], 0], JSON.stringify(more));
+			}
+		});
+
+		test('the words are not exact: the second one decides, and they are not told as a quotation', async () => {
+			const { cases } = await run({ recount: () => other({ words: 'the table of the project' }), choose: () => B });
+			assert.strictEqual(cases[0].out?.why, 'The list had a slip here. Worked out anew: 8.90 + 0.90 = 9.80. The case says now: The parcel of 1 kg costs 9.80');
+			const { cases: same } = await run({ recount: () => other({ words: 'the table of the project' }), choose: () => ({ cases: [{ case: '1.1', is: 'none' }] }) });
+			assert.strictEqual(same[0].out, undefined);
+		});
+
+		test('the same came out before the work: the slip is put right first, and it is told as no older problem', async () => {
+			const { b, r, cases } = await run({ recount: () => other(), choose: () => B, older: () => ({ things: [{ n: 1, is: 'older', line: 'case 1.1: costs 9.80', title: 'The price is wrong', how: 'Run it' }] }) });
+			assert.deepStrictEqual([b.count('older'), r.stopReason, /9\.80/.test(cases[0].out?.why ?? '')], [0, 'done', true]);
+		});
+
+		test('the one who tried it calls it right and only the comparison does not: it is worked out anew as well', async () => {
+			const saysRight = (_user: string, n: number) => n ? { wrong: [], right: [{ case: '1.1', call: 1, quote: 'case 1.1: costs 9.80' }, { case: '1.2', call: 1, quote: 'case 1.2: sign EUR' }] } : act(attempt(`${PRINTS} case 1.1: costs 9.80 / case 1.2: sign EUR`));
+			// (whoever compares goes by the words of the case)
+			const compare = (user: string) => ({ other: user.includes(PRICE) ? [{ case: '1.1', why: 'It costs 9.80, not 8.90' }] : [] });
+			const slip = await run({ look: saysRight, compare, recount: () => other(), choose: () => B });
+			assert.deepStrictEqual([slip.r.finalText, slip.r.stopReason, slip.b.count('T1'), slip.cases.map(c => c.what), slip.got.filter(g => / pass$/.test(g)).length],
+				['It has a price now.', 'done', 2, [PRICE, 'The price has a sign', 'The parcel of 1 kg costs 9.80'], 2]);
+			const stands = await run({ look: saysRight, compare, recount: () => ({ cases: [{ case: '1.1', is: 'holds' }] }) });
+			assert.deepStrictEqual([stands.cases.map(c => c.out), stands.b.count('choose'), stands.b.count('T1') > 2], [[undefined, undefined], 0, true]);
+		});
+
+		test('the work gives neither: it goes back with the new result', async () => {
+			const { b } = await run({ recount: () => other(), choose: () => B, compare: (_user, n) => n ? { other: [{ case: '1.3', why: 'It costs 9.70' }] } : { other: [] } }, 'costs 9.70');
+			assert.match(b.sent.join('\n'), /It costs 9\.70\. It must be: The parcel of 1 kg costs 9\.80/);
+		});
+
+		test('a file the work has changed is not read for it', async () => {
+			const { b } = await run({ recount: (_user, n) => n ? other() : act({ name: 'anyagent_read_file', args: { path: 'a.txt' } }), choose: () => B });
+			assert.match(b.sent.join('\n'), /This file was changed since\. It decides nothing here/);
+		});
+	});
+
 	suite('AI-123: a reply of the look that cannot be read', () => {
 		const ids = Array.from({ length: 20 }, (_, i) => `1.${i + 1}`);
 		const list = { tools: [{ name: LIST_POINTS_TOOL, args: { points: [{ from: 'request', point: 'red', cases: ids.map((_, i) => `line ${i + 1} is red`) }] } }] };
