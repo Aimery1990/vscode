@@ -238,6 +238,30 @@ suite('AnyAgentIdentityService — UI-40 identity and write guard', () => {
 		assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
 	});
 
+	test('UI-280: signed in with Google and GitHub: always the Google account, also when GitHub answers first', async () => {
+		github = Promise.resolve([{ ...ALICE_SESSION, id: 's2', account: { id: 'b', label: 'Bob (bob@x.com)' } }]);
+		declared = [{ id: 'github', label: 'GitHub' }, { id: 'google', label: 'Google' }];
+		const service = createService();
+		const shown: (string | undefined)[] = [];
+		disposables.add(service.onDidChangeIdentity(e => shown.push(e.identity?.email)));
+		extensionsRegistered.complete(true);
+		await timeout(50); // GitHub has answered, Google not yet
+		assert.deepStrictEqual([service.identityState, shown], ['resolving', []]);
+		sessions.complete([ALICE_SESSION]);
+		await service.whenSignedIn();
+		onDidChangeSessions.fire(); // asked again: nothing changes
+		await timeout(50);
+		assert.deepStrictEqual(shown, ['alice@x.com']);
+	});
+
+	test('UI-280: none of the four providers has an account: signed out', async () => {
+		declared = ['google', 'github', 'microsoft', 'apple'].map(id => ({ id, label: id }));
+		const service = createService();
+		extensionsRegistered.complete(true);
+		sessions.complete([]);
+		assert.deepStrictEqual([await service.whenIdentityResolved(), service.identityState], [undefined, 'signedOut']);
+	});
+
 	test('the write guard is removed with the service', async () => {
 		const service = createService();
 		await rejectsNotSignedIn(fileService.writeFile(file('/ws/T-1/.agents/ticket.md'), VSBuffer.fromString('x')), 'service alive');
