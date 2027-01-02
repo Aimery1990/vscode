@@ -408,7 +408,14 @@ export interface ISubWorkflowCallChain {
 	readonly aiCallId?: string;
 	/** CI-278: the workflow runs of this chain, outermost first (since the AI's call, when an AI started it). */
 	readonly runIds?: readonly string[];
+	/** CI-359: what the runs that belong together have in common, when it is not `abort` (see runsTogetherOf). */
+	readonly together?: object;
+	/** CI-359: an AI Agent card that waits for this run may be above it, and is not in `frames`. */
+	readonly isBelowAnyCard?: true;
 }
+
+/** CI-359: the same object for all runs that belong together (the nodes of a workflow, and what they start). */
+export const runsTogetherOf = (chain: Pick<ISubWorkflowCallChain, 'abort' | 'together'>): object => chain.together ?? chain.abort;
 
 /** CI-278: a chain whose runs belong to the AI tool call `aiCallId` (the runs that led to the AI do not wait for them). */
 export function withAiCall(chain: ISubWorkflowCallChain, aiCallId: string): ISubWorkflowCallChain {
@@ -417,8 +424,10 @@ export function withAiCall(chain: ISubWorkflowCallChain, aiCallId: string): ISub
 }
 
 /** The chain of a ticket run that keeps nothing of its caller but the AI that started it; undefined when no AI did. */
-export function aiOnlyCallChain(chain: Pick<ISubWorkflowCallChain, 'aiLimit' | 'aiCallId' | 'runIds'> | undefined): ISubWorkflowCallChain | undefined {
-	return chain?.aiLimit || chain?.aiCallId ? { ...createSubWorkflowCallChain(), ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.aiCallId ? { aiCallId: chain.aiCallId } : {}), ...(chain.runIds ? { runIds: chain.runIds } : {}) } : undefined;
+export function aiOnlyCallChain(chain: Pick<ISubWorkflowCallChain, 'aiLimit' | 'aiCallId' | 'runIds'> & Partial<Pick<ISubWorkflowCallChain, 'frames' | 'abort' | 'together' | 'isBelowAnyCard'>> | undefined): ISubWorkflowCallChain | undefined {
+	const together = chain?.together ?? chain?.abort;
+	const isBelowAnyCard = chain?.isBelowAnyCard || !chain?.frames || chain.frames.some(f => f.kind === 'ai_agent');
+	return chain?.aiLimit || chain?.aiCallId ? { ...createSubWorkflowCallChain(), ...(together ? { together } : {}), ...(isBelowAnyCard ? { isBelowAnyCard } : {}), ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.aiCallId ? { aiCallId: chain.aiCallId } : {}), ...(chain.runIds ? { runIds: chain.runIds } : {}) } : undefined;
 }
 
 /** What a gate of a run on this chain says about who waits for it. */
@@ -436,9 +445,9 @@ export function withShellConfirmAsker(chain: ISubWorkflowCallChain, askShellConf
 	return { ...chain, ...(askShellConfirm ? { askShellConfirm } : {}), ...(aiApprovedShell ? { aiApprovedShell: true } : {}) };
 }
 
-/** What a derived chain keeps of the AI that started the run. */
-function aiOf(chain: ISubWorkflowCallChain): Partial<Pick<ISubWorkflowCallChain, 'askShellConfirm' | 'aiApprovedShell' | 'aiLimit' | 'aiCallId'>> {
-	return { ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.askShellConfirm ? { askShellConfirm: chain.askShellConfirm } : {}), ...(chain.aiApprovedShell ? { aiApprovedShell: true } : {}), ...(chain.aiCallId ? { aiCallId: chain.aiCallId } : {}) };
+/** What a derived chain keeps of the AI that started the run, and of the runs it belongs to. */
+function aiOf(chain: ISubWorkflowCallChain): Partial<Pick<ISubWorkflowCallChain, 'askShellConfirm' | 'aiApprovedShell' | 'aiLimit' | 'aiCallId' | 'together' | 'isBelowAnyCard'>> {
+	return { ...(chain.together ? { together: chain.together } : {}), ...(chain.isBelowAnyCard ? { isBelowAnyCard: true } : {}), ...(chain.aiLimit ? { aiLimit: chain.aiLimit } : {}), ...(chain.askShellConfirm ? { askShellConfirm: chain.askShellConfirm } : {}), ...(chain.aiApprovedShell ? { aiApprovedShell: true } : {}), ...(chain.aiCallId ? { aiCallId: chain.aiCallId } : {}) };
 }
 
 export function createSubWorkflowCallChain(root?: ISubWorkflowCallFrame, parentRunId?: string): ISubWorkflowCallChain {
